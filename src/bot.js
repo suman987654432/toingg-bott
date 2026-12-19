@@ -208,7 +208,7 @@ const initBot = (webAppUrl) => {
 					style: 'success'
 				}, {
 					text: '💬 Support',
-					url: 'https://t.me/Sheinsupport2_bot',
+					url: 'https://t.me/chahatXsupportbot',
 					style: 'primary'
 				}],
 			];
