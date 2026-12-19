@@ -379,6 +379,10 @@ const initBot = (webAppUrl) => {
 					text: '🎁 Mass Credit (All Users)',
 					callback_data: 'adm_mass_credit',
 					style: 'success'
+				}, {
+					text: '📊 Wallet Analytics',
+					callback_data: 'adm_stats_today',
+					style: 'primary'
 				}, ],
 				[{
 					text: '⚙️ Fee & Min Deposit',
@@ -409,6 +413,169 @@ const initBot = (webAppUrl) => {
 				}, ],
 			];
 			await sendOrEdit(chatId, messageId, text, keyboard);
+		};
+		const getIstDateStr = (offsetDays = 0) => {
+			const dt = new Date(Date.now() + offsetDays * 86400000);
+			return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(dt);
+		};
+		const parseFlexibleDate = (raw) => {
+			const s = String(raw || '').trim();
+			if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+			const dmy = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+			if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+			return null;
+		};
+		const resolveStatsPeriod = (spec) => {
+			const today = getIstDateStr(0);
+			if (spec === 'today') {
+				return {
+					spec: 'today',
+					label: `Today (${today})`,
+					start: new Date(`${today}T00:00:00+05:30`),
+					end: new Date(`${today}T23:59:59.999+05:30`),
+				};
+			}
+			if (spec === 'yesterday') {
+				const yest = getIstDateStr(-1);
+				return {
+					spec: 'yesterday',
+					label: `Yesterday (${yest})`,
+					start: new Date(`${yest}T00:00:00+05:30`),
+					end: new Date(`${yest}T23:59:59.999+05:30`),
+				};
+			}
+			if (spec === '7d') {
+				const startStr = getIstDateStr(-6);
+				return {
+					spec: '7d',
+					label: `Last 7 Days (${startStr} to ${today})`,
+					start: new Date(`${startStr}T00:00:00+05:30`),
+					end: new Date(`${today}T23:59:59.999+05:30`),
+				};
+			}
+			if (spec === 'month') {
+				const monthStart = `${today.slice(0, 7)}-01`;
+				return {
+					spec: 'month',
+					label: `This Month (${monthStart} to ${today})`,
+					start: new Date(`${monthStart}T00:00:00+05:30`),
+					end: new Date(`${today}T23:59:59.999+05:30`),
+				};
+			}
+			if (spec.startsWith('date:')) {
+				const d = spec.slice(5);
+				return {
+					spec,
+					label: `Date (${d})`,
+					start: new Date(`${d}T00:00:00+05:30`),
+					end: new Date(`${d}T23:59:59.999+05:30`),
+				};
+			}
+			if (spec.startsWith('range:')) {
+				const [s, e] = spec.slice(6).split(':');
+				return {
+					spec,
+					label: `Range (${s} to ${e})`,
+					start: new Date(`${s}T00:00:00+05:30`),
+					end: new Date(`${e}T23:59:59.999+05:30`),
+				};
+			}
+			return {
+				spec: 'all',
+				label: 'All-Time Summary',
+				start: null,
+				end: null,
+			};
+		};
+		const fmtInr = (num) => Number(num || 0).toLocaleString('en-IN', {
+			minimumFractionDigits: 2,
+			maximumFractionDigits: 2,
+		});
+		const renderWalletAnalytics = async (chatId, messageId, spec = 'today') => {
+			const period = resolveStatsPeriod(spec);
+			const rep = await WalletRepo.getRevenueReport(period.start, period.end);
+			let text =
+				`📊 *WALLET ANALYTICS — ${period.label}*\n\n` +
+				`💰 *Total Revenue:* ₹${fmtInr(rep.totalRevenue)}\n` +
+				`✅ *Successful Payments:* ${rep.successfulPayments}\n` +
+				`📦 *Order Fees Collected:* ₹${fmtInr(rep.orderFeesTotal)} (${rep.orderFeesCount} orders)\n` +
+				`🧾 *Average Deposit Value:* ₹${fmtInr(rep.avgDeposit)}\n\n` +
+				`🏦 *BharatPe*\n` +
+				`Amount: ₹${fmtInr(rep.bharatpe.amount)} | Payments: ${rep.bharatpe.count}\n\n` +
+				`✍️ *Manual / Admin*\n` +
+				`Amount: ₹${fmtInr(rep.manual.amount)} | Credits: ${rep.manual.count}\n`;
+
+			if (rep.other.count > 0 || rep.other.amount > 0) {
+				text += `\n📌 *Other / Unclassified*\nAmount: ₹${fmtInr(rep.other.amount)} | Credits: ${rep.other.count}\n`;
+			}
+			if (rep.refunds.count > 0 || rep.refunds.amount > 0) {
+				text += `\n↩️ *Order Refunds*\nAmount: ₹${fmtInr(rep.refunds.amount)} | Refunds: ${rep.refunds.count}\n`;
+			}
+			text += `\n_Calculated from each transaction's timestamp in Asia/Kolkata._`;
+
+			const keyboard = [
+				[
+					{ text: '📊 Today', callback_data: 'adm_stats_today', style: spec === 'today' ? 'success' : 'primary' },
+					{ text: '📊 Yesterday', callback_data: 'adm_stats_yesterday', style: spec === 'yesterday' ? 'success' : 'primary' },
+				],
+				[
+					{ text: '📊 Last 7 Days', callback_data: 'adm_stats_7d', style: spec === '7d' ? 'success' : 'primary' },
+					{ text: '📊 This Month', callback_data: 'adm_stats_month', style: spec === 'month' ? 'success' : 'primary' },
+				],
+				[
+					{ text: '📅 Select Date', callback_data: 'adm_stats_pick_date', style: spec.startsWith('date:') ? 'success' : 'primary' },
+					{ text: '📅 Date Range', callback_data: 'adm_stats_pick_range', style: spec.startsWith('range:') ? 'success' : 'primary' },
+				],
+				[
+					{ text: '📊 All-Time Summary', callback_data: 'adm_stats_all', style: spec === 'all' ? 'success' : 'primary' },
+				],
+				[
+					{ text: '📥 Export Date CSV', callback_data: `adm_stats_csv_${spec}`, style: 'success' },
+					{ text: '📥 Export Range CSV', callback_data: 'adm_stats_csv_range', style: 'success' },
+				],
+				[
+					{ text: '🔄 Refresh', callback_data: `adm_stats_${spec}`, style: 'primary' },
+					{ text: '🔙 Back', callback_data: 'adm_home', style: 'danger' },
+				],
+			];
+			await sendOrEdit(chatId, messageId, text, keyboard);
+		};
+		const exportStatsCsv = async (chatId, spec = 'today') => {
+			const period = resolveStatsPeriod(spec);
+			const rep = await WalletRepo.getRevenueReport(period.start, period.end);
+			const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+			const rows = ['Timestamp (IST),User ID,Type,Source,Amount (INR),UTR,Order ID,Description'];
+			for (const t of rep.txns) {
+				const ts = t.createdAt
+					? new Date(t.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })
+					: '';
+				const desc = String(t.description || '');
+				const hasUtr = Boolean(String(t.utr || '').trim());
+				let source = 'Other';
+				if (t.type === 'CREDIT') {
+					if (hasUtr || /bharatpe/i.test(desc)) source = 'BharatPe';
+					else if (/refund/i.test(desc)) source = 'Refund';
+					else if (/admin|mass/i.test(desc)) source = 'Manual/Admin';
+				} else if (t.type === 'DEBIT') {
+					source = t.orderId || /order\s*fee/i.test(desc) ? 'Order Fee' : 'Admin Debit';
+				}
+				rows.push(
+					[
+						csvEsc(ts),
+						csvEsc(t.telegramUserId),
+						csvEsc(t.type),
+						csvEsc(source),
+						Number(t.amount || 0).toFixed(2),
+						csvEsc(t.utr || ''),
+						csvEsc(t.orderId || ''),
+						csvEsc(desc),
+					].join(',')
+				);
+			}
+			const safeName = period.spec.replace(/[^a-zA-Z0-9_-]/g, '_');
+			const filename = `wallet_report_${safeName}.csv`;
+			const caption = `📥 *${period.label}*\n• Total Revenue: ₹${fmtInr(rep.totalRevenue)}\n• Transactions: ${rep.txns.length}`;
+			await tgSendDocument(chatId, filename, rows.join('\n'), caption, 'text/csv');
 		};
 		const formatRemaining = (expiresAt) => {
 			if (!expiresAt) return 'Unlimited';
@@ -1472,6 +1639,31 @@ const initBot = (webAppUrl) => {
 						adminPending.delete(uid);
 						const targetUid = data.slice('adm_u_'.length);
 						await renderUserDetail(chatId, messageId, targetUid);
+					} else if (data === 'adm_stats_pick_date') {
+						adminPending.set(uid, { action: 'await_stats_date' });
+						await sendOrEdit(chatId, messageId,
+							`📅 *SELECT DATE*\n\nDate bhejein format \`YYYY-MM-DD\` ya \`DD-MM-YYYY\` me:\n• Example: \`${getIstDateStr(0)}\``,
+							[[{ text: '🔙 Cancel', callback_data: 'adm_stats_today', style: 'danger' }]]
+						);
+					} else if (data === 'adm_stats_pick_range') {
+						adminPending.set(uid, { action: 'await_stats_range' });
+						await sendOrEdit(chatId, messageId,
+							`📅 *SELECT DATE RANGE*\n\nStart aur End date bhejein:\n• Example: \`${getIstDateStr(-6)} to ${getIstDateStr(0)}\`\n• Ya: \`${getIstDateStr(-6)} ${getIstDateStr(0)}\``,
+							[[{ text: '🔙 Cancel', callback_data: 'adm_stats_today', style: 'danger' }]]
+						);
+					} else if (data === 'adm_stats_csv_range') {
+						adminPending.set(uid, { action: 'await_stats_csv_range' });
+						await sendOrEdit(chatId, messageId,
+							`📥 *EXPORT RANGE CSV*\n\nStart aur End date bhejein CSV download ke liye:\n• Example: \`${getIstDateStr(-6)} to ${getIstDateStr(0)}\``,
+							[[{ text: '🔙 Cancel', callback_data: 'adm_stats_today', style: 'danger' }]]
+						);
+					} else if (data.startsWith('adm_stats_csv_')) {
+						const spec = data.slice('adm_stats_csv_'.length) || 'today';
+						await exportStatsCsv(chatId, spec);
+					} else if (data.startsWith('adm_stats_')) {
+						adminPending.delete(uid);
+						const spec = data.slice('adm_stats_'.length) || 'today';
+						await renderWalletAnalytics(chatId, messageId, spec);
 					} else if (data === 'adm_bulk_home') {
 						await renderBulkLimitsHome(chatId, messageId);
 					} else if (data === 'adm_bulk_def') {
@@ -2163,6 +2355,38 @@ const initBot = (webAppUrl) => {
 					});
 					adminPending.delete(uid);
 					await renderAdminHome(uid, null);
+				} else if (pending.action === 'await_stats_date') {
+					const parsed = parseFlexibleDate(text);
+					if (!parsed || isNaN(new Date(`${parsed}T00:00:00+05:30`).getTime())) {
+						await tgApi('sendMessage', {
+							chat_id: uid,
+							text: `❌ Invalid date. Format \`YYYY-MM-DD\` ya \`DD-MM-YYYY\` me bhejein (e.g. \`${getIstDateStr(0)}\`).`,
+							parse_mode: 'Markdown'
+						});
+						return;
+					}
+					adminPending.delete(uid);
+					await renderWalletAnalytics(uid, null, `date:${parsed}`);
+				} else if (pending.action === 'await_stats_range' || pending.action === 'await_stats_csv_range') {
+					const tokens = text.replace(/\bto\b/gi, ' ').trim().split(/[\s,]+/).filter(Boolean);
+					const s = parseFlexibleDate(tokens[0]);
+					const e = parseFlexibleDate(tokens[1]);
+					if (!s || !e || isNaN(new Date(`${s}T00:00:00+05:30`).getTime()) || isNaN(new Date(`${e}T00:00:00+05:30`).getTime())) {
+						await tgApi('sendMessage', {
+							chat_id: uid,
+							text: `❌ Invalid range. Format: \`${getIstDateStr(-6)} to ${getIstDateStr(0)}\``,
+							parse_mode: 'Markdown'
+						});
+						return;
+					}
+					const [startStr, endStr] = s <= e ? [s, e] : [e, s];
+					const isCsv = pending.action === 'await_stats_csv_range';
+					adminPending.delete(uid);
+					if (isCsv) {
+						await exportStatsCsv(uid, `range:${startStr}:${endStr}`);
+					} else {
+						await renderWalletAnalytics(uid, null, `range:${startStr}:${endStr}`);
+					}
 				}
 			} catch (err) {
 				console.error('[Telegram Bot Admin Input Error]:', err.message);

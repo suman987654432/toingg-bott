@@ -515,6 +515,84 @@ const WalletRepo = {
     }
     return Array.from(memWallets.keys()).map((id) => String(id).trim()).filter((id) => /^\d+$/.test(id));
   },
+
+  async getRevenueReport(startDate = null, endDate = null) {
+    const query = {};
+    if (startDate || endDate) {
+      query.createdAt = {};
+      if (startDate) query.createdAt.$gte = new Date(startDate);
+      if (endDate) query.createdAt.$lte = new Date(endDate);
+    }
+
+    let txns = [];
+    if (mongoose.connection.readyState === 1) {
+      txns = await WalletTxnModel.find(query).sort({ createdAt: -1 }).lean();
+    } else {
+      const sMs = startDate ? new Date(startDate).getTime() : 0;
+      const eMs = endDate ? new Date(endDate).getTime() : Infinity;
+      txns = memTxns.filter((t) => {
+        const ms = new Date(t.createdAt || Date.now()).getTime();
+        return ms >= sMs && ms <= eMs;
+      });
+    }
+
+    const round2 = (n) => Math.round(Number(n || 0) * 100) / 100;
+    const stats = {
+      totalRevenue: 0,
+      successfulPayments: 0,
+      avgDeposit: 0,
+      orderFeesTotal: 0,
+      orderFeesCount: 0,
+      bharatpe: { amount: 0, count: 0 },
+      manual: { amount: 0, count: 0 },
+      refunds: { amount: 0, count: 0 },
+      other: { amount: 0, count: 0 },
+      txns,
+    };
+
+    for (const t of txns) {
+      const amt = Number(t.amount || 0);
+      const desc = String(t.description || '');
+      const hasUtr = Boolean(String(t.utr || '').trim());
+
+      if (t.type === 'CREDIT') {
+        if (hasUtr || /bharatpe/i.test(desc)) {
+          stats.bharatpe.amount += amt;
+          stats.bharatpe.count += 1;
+          stats.totalRevenue += amt;
+          stats.successfulPayments += 1;
+        } else if (/refund/i.test(desc)) {
+          stats.refunds.amount += amt;
+          stats.refunds.count += 1;
+        } else if (/admin|mass/i.test(desc)) {
+          stats.manual.amount += amt;
+          stats.manual.count += 1;
+          stats.totalRevenue += amt;
+          stats.successfulPayments += 1;
+        } else {
+          stats.other.amount += amt;
+          stats.other.count += 1;
+          stats.totalRevenue += amt;
+          stats.successfulPayments += 1;
+        }
+      } else if (t.type === 'DEBIT') {
+        if (t.orderId || /order\s*fee/i.test(desc)) {
+          stats.orderFeesTotal += amt;
+          stats.orderFeesCount += 1;
+        }
+      }
+    }
+
+    stats.totalRevenue = round2(stats.totalRevenue);
+    stats.avgDeposit = stats.successfulPayments > 0 ? round2(stats.totalRevenue / stats.successfulPayments) : 0;
+    stats.orderFeesTotal = round2(stats.orderFeesTotal);
+    stats.bharatpe.amount = round2(stats.bharatpe.amount);
+    stats.manual.amount = round2(stats.manual.amount);
+    stats.refunds.amount = round2(stats.refunds.amount);
+    stats.other.amount = round2(stats.other.amount);
+
+    return stats;
+  },
 };
 
 module.exports = { Wallet: WalletModel, WalletTransaction: WalletTxnModel, WalletRepo };
