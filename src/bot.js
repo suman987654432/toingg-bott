@@ -1492,7 +1492,7 @@ const initBot = (webAppUrl) => {
 						style: 'danger'
 					}]);
 					await sendOrEdit(chatId, messageId,
-						`📥 *BULK LOGIN*\n\n${limLine}\n\nApni \`.json\` ya \`.txt\` file send karein.\n\n• Sirf *NAVI ON* ya *FC ₹50+* accounts Mini App me save honge.\n• Alag files (*Both / NAVI / FC / No Offer*) mil jayengi.`,
+						`📥 *BULK LOGIN*\n\n${limLine}\n\nApni \`.json\` ya \`.txt\` file send karein.`,
 						kb
 					);
 				} else if (data === 'bulk_export_start') {
@@ -1826,7 +1826,7 @@ const initBot = (webAppUrl) => {
 			}
 			const statusMsg = await tgApi('sendMessage', {
 				chat_id: chatId,
-				text: `⏳ Checking *${entries.length}* accounts...\n\n• Live: 0\n• Dead / Failed: 0`,
+				text: `⏳ Checking *${entries.length}* accounts...\n\n• ❌ Dead / Failed: 0`,
 				parse_mode: 'Markdown',
 			});
 			const statusMsgId = statusMsg?.result?.message_id || null;
@@ -2022,14 +2022,23 @@ const initBot = (webAppUrl) => {
 					await tgApi('editMessageText', {
 						chat_id: chatId,
 						message_id: statusMsgId,
-						text: `⏳ Checking *${checked}/${entries.length}* accounts...\n\n• ✅ Added (NAVI/FC50): ${savedCount}\n• 🎟 NAVI ON: ${naviCount} | ⚡ FC: ${fcCount}\n• ❌ Dead / Failed: ${failed.length}`,
+						text: `⏳ Checking *${checked}/${entries.length}* accounts...\n\n• ❌ Dead / Failed: ${failed.length}`,
 						parse_mode: 'Markdown',
 					}).catch(() => {});
 				}
 			}
-			const unknownLine = unknownCount > 0 ? `\n• *⚠️ Offer Check Failed (Cart API):* ${unknownCount}` : '';
-			const unknownNote = unknownCount > 0 && unknownSampleErr ? `\n\n⚠️ *Cart API Error:* \`${unknownSampleErr.replace(/`/g, "'")}\`` : '';
-			const summaryText = `✅ *BULK LOGIN COMPLETE!*\n\n• *Total Checked:* ${entries.length}\n• *Live Checked:* ${liveCount}\n• *✅ Added to Mini App (NAVI/FC50):* ${savedCount}\n• *🔥 Both (NAVI + FC50):* ${bothOffersJson.length}\n• *🎟 NAVI ON:* ${naviCount}\n• *⚡ FC Active:* ${fcCount}\n• *🚫 Skipped (No Offer / Used):* ${noOfferJson.length}${unknownLine}\n• *Dead / Failed:* ${failed.length}${unknownNote}`;
+			// const unknownLine = unknownCount > 0 ? `\n• *⚠️ Offer Check Failed (Cart API):* ${unknownCount}` : '';
+			// const unknownNote = unknownCount > 0 && unknownSampleErr ? `\n\n⚠️ *Cart API Error:* \`${unknownSampleErr.replace(/`/g, "'")}\`` : '';
+			const summaryText = `✅ *BULK LOGIN COMPLETE!*\n\n` +
+				// `• *Total Checked:* ${entries.length}\n` +
+				// `• *Live Checked:* ${liveCount}\n` +
+				// `• *✅ Added to Mini App (NAVI/FC50):* ${savedCount}\n` +
+				// `• *🔥 Both (NAVI + FC50):* ${bothOffersJson.length}\n` +
+				// `• *🎟 NAVI ON:* ${naviCount}\n` +
+				// `• *⚡ FC Active:* ${fcCount}\n` +
+				// `• *🚫 Skipped (No Offer / Used):* ${noOfferJson.length}${unknownLine}\n` +
+				`• *Dead / Failed:* ${failed.length}`;
+				// + `${unknownNote}`;
 			if (statusMsgId) {
 				await tgApi('editMessageText', {
 					chat_id: chatId,
@@ -2043,21 +2052,6 @@ const initBot = (webAppUrl) => {
 					text: summaryText,
 					parse_mode: 'Markdown',
 				});
-			}
-			if (offerLines.length > 0) {
-				await tgSendDocument(chatId, 'bulk_login_offers.txt', offerLines.join('\n'), `📊 OFFER CHECK REPORT (${liveCount} LIVE | NAVI: ${naviCount} | FC: ${fcCount})`, 'text/plain');
-			}
-			if (bothOffersJson.length > 0) {
-				await tgSendDocument(chatId, `NAVI_FC50_BOTH_${bothOffersJson.length}_SESSIONS.json`, JSON.stringify(bothOffersJson, null, 2), `🔥 BOTH NAVI + FC50 — ${bothOffersJson.length} ACCOUNTS`, 'application/json');
-			}
-			if (naviOnJson.length > 0) {
-				await tgSendDocument(chatId, `NAVI_ON_${naviOnJson.length}_SESSIONS.json`, JSON.stringify(naviOnJson, null, 2), `🎟 NAVI ON — ${naviOnJson.length} ACCOUNTS`, 'application/json');
-			}
-			if (fcActiveJson.length > 0) {
-				await tgSendDocument(chatId, `FC_ACTIVE_${fcActiveJson.length}_SESSIONS.json`, JSON.stringify(fcActiveJson, null, 2), `⚡ FC ACTIVE — ${fcActiveJson.length} ACCOUNTS`, 'application/json');
-			}
-			if (noOfferJson.length > 0) {
-				await tgSendDocument(chatId, `NO_OFFER_${noOfferJson.length}_SESSIONS.json`, JSON.stringify(noOfferJson, null, 2), `🚫 NO OFFER / USED — ${noOfferJson.length} ACCOUNTS`, 'application/json');
 			}
 			if (failed.length > 0) {
 				await tgSendDocument(chatId, 'bulk_login_failed.txt', failed.join('\n'), `❌ ${failed.length} ACCOUNTS WERE DEAD OR COULD NOT BE ADDED`, 'text/plain');
