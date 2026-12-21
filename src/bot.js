@@ -332,7 +332,7 @@ const initBot = (webAppUrl) => {
 		const renderDepositPrompt = async (chatId, uid, messageId = null) => {
 			const cfg = await SettingsRepo.get();
 			const orderFee = Number(cfg?.orderFee ?? 3);
-			const minDeposit = Number(cfg?.minDeposit ?? 6);
+			const minDeposit = Number(cfg?.minDeposit ?? 10);
 			walletPending.set(uid, {
 				step: 'await_amount'
 			});
@@ -1212,20 +1212,20 @@ const initBot = (webAppUrl) => {
 			adminPending.set(String(chatId), {
 				action: 'await_fees'
 			});
-			const text = `⚙️ *ORDER FEE & MIN DEPOSIT*\n\n` + `• *Current Order Fee:* ₹${cfg.orderFee}\n` + `• *Current Min Deposit:* ₹${cfg.minDeposit}\n\n` + `Preset chunein **YA** chat me \`<orderFee> <minDeposit>\` likh kar bhejein (e.g. \`2 6\`):`;
+			const text = `⚙️ *ORDER FEE & MIN DEPOSIT*\n\n` + `• *Current Order Fee:* ₹${cfg.orderFee}\n` + `• *Current Min Deposit:* ₹${cfg.minDeposit}\n\n` + `Preset chunein **YA** chat me \`<orderFee> <minDeposit>\` likh kar bhejein (e.g. \`2 10\`):`;
 			const keyboard = [
 				[{
-					text: 'Free (₹0 / ₹6)',
-					callback_data: 'adm_setfee_0_6',
+					text: 'Free (₹0 / ₹10)',
+					callback_data: 'adm_setfee_0_10',
 					style: 'success'
 				}, {
-					text: '₹2 / ₹6',
-					callback_data: 'adm_setfee_2_6',
+					text: '₹2 / ₹10',
+					callback_data: 'adm_setfee_2_10',
 					style: 'primary'
 				}, ],
 				[{
-					text: '₹3 / ₹6',
-					callback_data: 'adm_setfee_3_6',
+					text: '₹3 / ₹10',
+					callback_data: 'adm_setfee_3_10',
 					style: 'primary'
 				}, {
 					text: '₹5 / ₹20',
@@ -1269,6 +1269,7 @@ const initBot = (webAppUrl) => {
 				return;
 			}
 			adminPending.delete(uid);
+			walletPending.delete(uid);
 			await renderAdminHome(uid);
 		});
 		bot.command('setfee', async (ctx) => {
@@ -1599,6 +1600,7 @@ const initBot = (webAppUrl) => {
 						}
 						return;
 					}
+					walletPending.delete(uid);
 					if (data === 'adm_home') {
 						adminPending.delete(uid);
 						await renderAdminHome(chatId, messageId);
@@ -2383,11 +2385,12 @@ if (admPending && admPending.action === 'await_broadcast' && msg.message_id) {
 	return;
 }
 if (!text) return;
-const wPending = walletPending.get(uid);
+const admActive = isAdminUser(uid) && adminPending.has(uid);
+const wPending = admActive ? null : walletPending.get(uid);
 if (wPending && wPending.step === 'await_amount') {
 	try {
 		const cfg = await SettingsRepo.get();
-		const minDeposit = Number(cfg?.minDeposit ?? 6);
+		const minDeposit = Number(cfg?.minDeposit ?? 10);
 		const maxDeposit = 50;
 		const amt = Math.round(Number(text));
 		if (!amt || isNaN(amt) || amt < minDeposit) {
