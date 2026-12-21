@@ -3731,7 +3731,7 @@ async function openLiveTrackModal(orderId) {
 }
 
 function openStoreBot() {
-	openBotTracking('https://t.me/CodeAddabot');
+	openBotTracking('https://t.me/ChahatXshopbot');
 }
 
 function openBotTracking(url) {
