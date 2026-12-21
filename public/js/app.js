@@ -286,6 +286,7 @@ function updateActiveAccountUI() {
 }
 let accountFilter = 'all'; // 'all', 'fresh', 'used'
 let accountSearch = '';
+const selectedAccountIds = new Set();
 
 function setAccountFilter(filter) {
 	accountFilter = filter;
@@ -299,6 +300,139 @@ function filterAccounts() {
 	accountSearch = (document.getElementById('searchAccountInput')?.value || '').trim().toLowerCase();
 	renderAccountsList();
 }
+
+function toggleSelectAccount(id) {
+	const sid = String(id);
+	if (selectedAccountIds.has(sid)) {
+		selectedAccountIds.delete(sid);
+	} else {
+		selectedAccountIds.add(sid);
+	}
+	renderAccountsList();
+}
+
+function selectAccountsByType(type) {
+	const list = state.accounts || [];
+	selectedAccountIds.clear();
+	list.forEach((acc) => {
+		const isUsed = acc.isUsed === true;
+		if (type === 'all' || (type === 'fresh' && !isUsed) || (type === 'used' && isUsed)) {
+			selectedAccountIds.add(String(acc._id));
+		}
+	});
+	renderAccountsList();
+}
+
+function deselectAllAccounts() {
+	selectedAccountIds.clear();
+	renderAccountsList();
+}
+
+function buildExportEntry(acc) {
+	const raw = (acc.rawSession && typeof acc.rawSession === 'object') ? acc.rawSession : {};
+	return {
+		mobile: raw.mobile || acc.phone,
+		name: raw.name || acc.userName || 'Toing User',
+		token: raw.token || acc.token,
+		sid: raw.sid || '',
+		tid: raw.tid || acc.tid,
+		deviceId: raw.deviceId || '',
+		customerId: raw.customerId || acc.userId || '',
+	};
+}
+
+function exportSelectedAccounts() {
+	const selected = (state.accounts || []).filter((a) => selectedAccountIds.has(String(a._id)));
+	if (selected.length === 0) {
+		showToast('Select at least 1 account to export', true);
+		return;
+	}
+	const payload = JSON.stringify(selected.map(buildExportEntry), null, 2);
+	try {
+		const blob = new Blob([payload], { type: 'application/json' });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = `toing_accounts_${selected.length}.json`;
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+		setTimeout(() => URL.revokeObjectURL(url), 1000);
+	} catch (e) {}
+	if (navigator.clipboard) {
+		navigator.clipboard.writeText(payload).catch(() => {});
+	}
+	showToast(`Exported ${selected.length} account(s)!`);
+}
+
+async function bulkSetAccountStatus(isUsed) {
+	const ids = Array.from(selectedAccountIds);
+	if (ids.length === 0) return;
+	try {
+		const res = await fetch('/api/accounts/bulk-status', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ ids, isUsed }),
+		});
+		const data = await res.json();
+		if (data.success) {
+			showToast(`Marked ${data.modifiedCount || ids.length} account(s) as ${isUsed ? 'Used' : 'Fresh'}`);
+			await loadAccounts();
+		} else {
+			showToast(data.error || 'Failed to update accounts', true);
+		}
+	} catch (e) {
+		showToast('Failed to update accounts', true);
+	}
+}
+
+async function bulkDeleteAccountAddresses() {
+	const ids = Array.from(selectedAccountIds);
+	if (ids.length === 0) return;
+	if (!(await tgConfirm(`Delete saved addresses from ${ids.length} selected account(s)?`))) return;
+	try {
+		const res = await fetch('/api/accounts/bulk-delete-addresses', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ ids }),
+		});
+		const data = await res.json();
+		if (data.success) {
+			showToast(`Cleared ${data.clearedAddresses || 0} address(es) from ${data.clearedAccounts || 0} account(s)`);
+			await loadAccounts();
+			loadAddresses();
+		} else {
+			showToast(data.error || 'Failed to delete addresses', true);
+		}
+	} catch (e) {
+		showToast('Failed to delete addresses', true);
+	}
+}
+
+async function bulkDeleteSelectedAccounts() {
+	const ids = Array.from(selectedAccountIds);
+	if (ids.length === 0) return;
+	if (!(await tgConfirm(`Delete ${ids.length} selected account(s)?`))) return;
+	try {
+		const res = await fetch('/api/accounts/bulk-delete', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ ids }),
+		});
+		const data = await res.json();
+		if (data.success) {
+			selectedAccountIds.clear();
+			showToast(`Deleted ${data.deletedCount || ids.length} account(s)`);
+			await loadAccounts();
+			loadAddresses();
+		} else {
+			showToast(data.error || 'Failed to delete accounts', true);
+		}
+	} catch (e) {
+		showToast('Failed to delete accounts', true);
+	}
+}
+
 async function handleClearAllAccounts() {
 	if (!(await tgConfirm('Are you sure you want to delete ALL accounts?'))) return;
 	try {
@@ -307,6 +441,7 @@ async function handleClearAllAccounts() {
 		});
 		const data = await res.json();
 		if (data.success) {
+			selectedAccountIds.clear();
 			showToast('All accounts removed');
 			loadAccounts();
 		}
@@ -332,14 +467,7 @@ async function toggleAccountUsed(id) {
 function copyAccountSession(id) {
 	const acc = state.accounts.find(a => a._id === id || a.phone === id);
 	if (!acc) return;
-	const session = JSON.stringify({
-		phone: acc.phone,
-		tid: acc.tid,
-		token: acc.token,
-		userId: acc.userId,
-		userName: acc.userName,
-		addresses: acc.addresses
-	}, null, 2);
+	const session = JSON.stringify(buildExportEntry(acc), null, 2);
 	if (navigator.clipboard) {
 		navigator.clipboard.writeText(session).then(() => {
 			showToast('Session JSON copied to clipboard! 📋');
@@ -351,11 +479,55 @@ function copyAccountSession(id) {
 	}
 }
 
+function renderAccountsBulkBar() {
+	const bar = document.getElementById('accountsBulkBar');
+	if (!bar) return;
+	const all = state.accounts || [];
+	if (all.length === 0) {
+		bar.classList.add('hidden');
+		bar.innerHTML = '';
+		return;
+	}
+	// Prune stale selections
+	const validIds = new Set(all.map((a) => String(a._id)));
+	for (const id of Array.from(selectedAccountIds)) {
+		if (!validIds.has(id)) selectedAccountIds.delete(id);
+	}
+	const freshCount = all.filter((a) => !a.isUsed).length;
+	const usedCount = all.filter((a) => a.isUsed === true).length;
+	const selCount = selectedAccountIds.size;
+
+	bar.classList.remove('hidden');
+	bar.innerHTML = `
+		<div class="bulk-select-row">
+			<div class="bulk-select-pills">
+				<button type="button" class="btn-bulk-sel" onclick="selectAccountsByType('all')">Select All (${all.length})</button>
+				<button type="button" class="btn-bulk-sel" onclick="selectAccountsByType('fresh')">Select Fresh (${freshCount})</button>
+				<button type="button" class="btn-bulk-sel" onclick="selectAccountsByType('used')">Select Used (${usedCount})</button>
+			</div>
+			<span class="bulk-selected-count">${selCount} selected</span>
+		</div>
+		${selCount > 0 ? `
+		<div class="bulk-actions-grid-4">
+			<button type="button" class="btn-bulk-act btn-bulk-export" onclick="exportSelectedAccounts()">📥 Export</button>
+			<button type="button" class="btn-bulk-act btn-bulk-used" onclick="bulkSetAccountStatus(true)">🔒 Mark Used</button>
+			<button type="button" class="btn-bulk-act btn-bulk-fresh" onclick="bulkSetAccountStatus(false)">♻ Mark Fresh</button>
+			<button type="button" class="btn-bulk-act btn-bulk-deladdr" onclick="bulkDeleteAccountAddresses()">📍 Del Addr</button>
+		</div>
+		<div class="bulk-actions-grid-2">
+			<button type="button" class="btn-bulk-act btn-bulk-delete" onclick="bulkDeleteSelectedAccounts()">🗑 Delete</button>
+			<button type="button" class="btn-bulk-act btn-bulk-deselect" onclick="deselectAllAccounts()">✕ Deselect</button>
+		</div>
+		` : ''}
+	`;
+}
+
 function renderAccountsList() {
 	const container = document.getElementById('accountsList');
 	if (!container) return;
 	const countBadge = document.getElementById('accountsCount');
 	if (countBadge) countBadge.textContent = state.accounts.length;
+	renderAccountsBulkBar();
 	let filtered = state.accounts;
 	if (accountFilter === 'fresh') {
 		filtered = filtered.filter(a => !a.isUsed);
@@ -376,11 +548,14 @@ function renderAccountsList() {
 	filtered.forEach((acc) => {
 		const isCur = acc.isActive;
 		const isUsed = acc.isUsed === true;
-		const name = acc.userName || 'Suman Kumar';
+		const isSelected = selectedAccountIds.has(String(acc._id));
+		const name = acc.userName || 'Toing User';
 		const phone = acc.phone;
+		const addrCount = Array.isArray(acc.addresses) ? acc.addresses.length : 0;
 		html += `
       <div class="account-row-card ${isCur ? 'is-active' : ''}" onclick="switchActiveAccount('${acc._id}')">
         <div class="acc-card-left">
+          <input type="checkbox" class="acc-checkbox" ${isSelected ? 'checked' : ''} onclick="event.stopPropagation(); toggleSelectAccount('${acc._id}')" />
           <div class="acc-avatar-wrap">
             <div class="acc-avatar-box">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -397,15 +572,18 @@ function renderAccountsList() {
             ` : ''}
           </div>
           <div class="acc-card-info">
-            <div class="acc-card-name">${name}</div>
-            <div class="acc-card-phone">+91 ${phone}</div>
+            <div class="acc-card-name">${escapeHtml(name)}</div>
+            <div class="acc-card-phone">+91 ${escapeHtml(phone)}<span class="acc-addr-count">📍 ${addrCount}</span></div>
           </div>
         </div>
         <div class="acc-card-actions">
-          <button class="btn-acc-used ${isUsed ? 'is-used' : ''}" onclick="event.stopPropagation(); toggleAccountUsed('${acc._id}')" title="Toggle status">
-            <span>${isUsed ? '🕒' : '🔒'}</span>
-            <span>${isUsed ? 'Used' : 'Mark Used'}</span>
-          </button>
+          <div class="acc-status-stack">
+            <span class="acc-status-pill ${isUsed ? 'used' : 'fresh'}">• ${isUsed ? 'USED' : 'FRESH'}</span>
+            <button class="btn-acc-used ${isUsed ? 'is-used' : ''}" onclick="event.stopPropagation(); toggleAccountUsed('${acc._id}')" title="Toggle status">
+              <span>${isUsed ? '♻' : '🔒'}</span>
+              <span>${isUsed ? 'Mark Fresh' : 'Mark Used'}</span>
+            </button>
+          </div>
           <button class="btn-acc-session" onclick="event.stopPropagation(); copyAccountSession('${acc._id}')" title="Export / Copy Session">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>

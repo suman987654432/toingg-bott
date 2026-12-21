@@ -572,6 +572,65 @@ router.post('/accounts/:id/toggle-used', async (req, res) => {
 		});
 	}
 });
+// Bulk mark accounts as used / fresh
+router.post('/accounts/bulk-status', async (req, res) => {
+	try {
+		const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+		const isUsed = Boolean(req.body?.isUsed);
+		const result = await AccountRepo.bulkSetUsed(ids, isUsed, getTgUserId(req));
+		res.json({
+			success: true,
+			isUsed,
+			modifiedCount: result.modifiedCount || 0
+		});
+	} catch (err) {
+		res.status(500).json({
+			success: false,
+			error: err.message
+		});
+	}
+});
+// Bulk delete selected accounts
+router.post('/accounts/bulk-delete', async (req, res) => {
+	try {
+		const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+		const result = await AccountRepo.bulkDelete(ids, getTgUserId(req));
+		res.json({
+			success: true,
+			deletedCount: result.deletedCount || 0
+		});
+	} catch (err) {
+		res.status(500).json({
+			success: false,
+			error: err.message
+		});
+	}
+});
+// Bulk delete addresses on selected accounts
+router.post('/accounts/bulk-delete-addresses', async (req, res) => {
+	try {
+		const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+		const result = await AccountRepo.bulkClearAddresses(ids, getTgUserId(req));
+		// Fire-and-forget Swiggy address cleanup (capped) so UI responds fast
+		if (Array.isArray(result.remoteJobs) && result.remoteJobs.length > 0) {
+			Promise.allSettled(
+				result.remoteJobs.slice(0, 30).map((j) =>
+					SwiggyService.deleteAddress(j.addressId, j.tid, j.token).catch(() => {})
+				)
+			).catch(() => {});
+		}
+		res.json({
+			success: true,
+			clearedAccounts: result.clearedAccounts || 0,
+			clearedAddresses: result.clearedAddresses || 0
+		});
+	} catch (err) {
+		res.status(500).json({
+			success: false,
+			error: err.message
+		});
+	}
+});
 // Delete all accounts
 router.post('/accounts/delete-all', async (req, res) => {
 	try {

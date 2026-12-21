@@ -554,6 +554,105 @@ const AccountRepo = {
     }
     return removedCount;
   },
+
+  async bulkSetUsed(ids = [], isUsed = true, tgUserId = 'default') {
+    const uid = normTgId(tgUserId);
+    const cleanIds = (Array.isArray(ids) ? ids : []).map((x) => String(x)).filter(Boolean);
+    if (cleanIds.length === 0) return { modifiedCount: 0 };
+    if (mongoose.connection.readyState === 1) {
+      const res = await MongooseAccountModel.updateMany(
+        { _id: { $in: cleanIds }, telegramUserId: uid },
+        { $set: { isUsed: Boolean(isUsed) } }
+      );
+      return { modifiedCount: res.modifiedCount || 0 };
+    }
+    let count = 0;
+    for (const acc of memAccounts.values()) {
+      if (normTgId(acc.telegramUserId) === uid && cleanIds.includes(String(acc._id))) {
+        acc.isUsed = Boolean(isUsed);
+        count++;
+      }
+    }
+    return { modifiedCount: count };
+  },
+
+  async bulkDelete(ids = [], tgUserId = 'default') {
+    const uid = normTgId(tgUserId);
+    const cleanIds = (Array.isArray(ids) ? ids : []).map((x) => String(x)).filter(Boolean);
+    if (cleanIds.length === 0) return { deletedCount: 0 };
+    if (mongoose.connection.readyState === 1) {
+      const res = await MongooseAccountModel.deleteMany({ _id: { $in: cleanIds }, telegramUserId: uid });
+      const active = await MongooseAccountModel.findOne({ telegramUserId: uid, isActive: true });
+      if (!active) {
+        const first = await MongooseAccountModel.findOne({ telegramUserId: uid }).sort({ updatedAt: -1 });
+        if (first) {
+          first.isActive = true;
+          await first.save();
+        }
+      }
+      return { deletedCount: res.deletedCount || 0 };
+    }
+    let count = 0;
+    for (const [key, acc] of memAccounts.entries()) {
+      if (normTgId(acc.telegramUserId) === uid && cleanIds.includes(String(acc._id))) {
+        memAccounts.delete(key);
+        count++;
+      }
+    }
+    const rem = Array.from(memAccounts.values()).filter((a) => normTgId(a.telegramUserId) === uid);
+    if (rem.length > 0 && !rem.some((a) => a.isActive)) {
+      rem[0].isActive = true;
+    }
+    return { deletedCount: count };
+  },
+
+  async bulkClearAddresses(ids = [], tgUserId = 'default') {
+    const uid = normTgId(tgUserId);
+    const cleanIds = (Array.isArray(ids) ? ids : []).map((x) => String(x)).filter(Boolean);
+    if (cleanIds.length === 0) return { clearedAccounts: 0, clearedAddresses: 0, remoteJobs: [] };
+    const remoteJobs = [];
+    let clearedAccounts = 0;
+    let clearedAddresses = 0;
+    if (mongoose.connection.readyState === 1) {
+      const accs = await MongooseAccountModel.find({ _id: { $in: cleanIds }, telegramUserId: uid });
+      for (const acc of accs) {
+        const list = Array.isArray(acc.addresses) ? acc.addresses : [];
+        if (list.length > 0 || acc.selectedAddressId) {
+          clearedAddresses += list.length;
+          for (const a of list) {
+            const aid = String(a?.id || a?._id || '');
+            if (aid && !aid.startsWith('addr_') && acc.tid && acc.token) {
+              remoteJobs.push({ addressId: aid, tid: acc.tid, token: acc.token });
+            }
+          }
+          acc.addresses = [];
+          acc.selectedAddressId = '';
+          acc.markModified('addresses');
+          await acc.save();
+          clearedAccounts++;
+        }
+      }
+      return { clearedAccounts, clearedAddresses, remoteJobs };
+    }
+    for (const acc of memAccounts.values()) {
+      if (normTgId(acc.telegramUserId) === uid && cleanIds.includes(String(acc._id))) {
+        const list = Array.isArray(acc.addresses) ? acc.addresses : [];
+        if (list.length > 0 || acc.selectedAddressId) {
+          clearedAddresses += list.length;
+          for (const a of list) {
+            const aid = String(a?.id || a?._id || '');
+            if (aid && !aid.startsWith('addr_') && acc.tid && acc.token) {
+              remoteJobs.push({ addressId: aid, tid: acc.tid, token: acc.token });
+            }
+          }
+          acc.addresses = [];
+          acc.selectedAddressId = '';
+          clearedAccounts++;
+        }
+      }
+    }
+    return { clearedAccounts, clearedAddresses, remoteJobs };
+  },
 };
 
 module.exports = { Account: MongooseAccountModel, AccountRepo };
