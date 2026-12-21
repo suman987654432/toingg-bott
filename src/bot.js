@@ -15,7 +15,9 @@ const {
 } = require('./models/Settings');
 const BharatPeService = require('./services/bharatpeService');
 const SwiggyService = require('./services/swiggyService');
-const { extractTextFilesFromZip } = require('./utils/zipHelper');
+const {
+	extractTextFilesFromZip
+} = require('./utils/zipHelper');
 let bot = null;
 const adminPending = new Map(); // adminTgId -> { action, mode, targetUid }
 const walletPending = new Map(); // tgUid -> { step: 'await_amount' }
@@ -192,7 +194,7 @@ const initBot = (webAppUrl) => {
 					style: 'primary'
 				}, {
 					text: '🛒 Buy Account',
-					url: 'https://t.me/CodeAddabot',
+					url: 'https://t.me/ChahatXshopbot',
 					style: 'primary'
 				}, ],
 				[{
@@ -426,20 +428,15 @@ const initBot = (webAppUrl) => {
 			const envRaw = process.env.ADMIN_TG_IDS || '5239857570';
 			const rootAdmins = envRaw.split(',').map((s) => s.trim()).filter(Boolean);
 			const extraAdmins = (cfg.extraAdminIds || []).filter((id) => !rootAdmins.includes(id));
-
 			const rootLines = rootAdmins.map((id, i) => `${i + 1}. \`${id}\` _(Root .env)_`).join('\n');
-			const extraLines = extraAdmins.length
-				? extraAdmins.map((id, i) => `${i + 1}. \`${id}\``).join('\n')
-				: '_Koi extra admin add nahi hai._';
-
-			const text =
-				`👮 *MANAGE ADMINS*\n\n` +
-				`👑 *Root Admins (.env):*\n${rootLines}\n\n` +
-				`🛡 *Added Admins:*\n${extraLines}\n\n` +
-				`Total Admins: *${rootAdmins.length + extraAdmins.length}*`;
-
+			const extraLines = extraAdmins.length ? extraAdmins.map((id, i) => `${i + 1}. \`${id}\``).join('\n') : '_Koi extra admin add nahi hai._';
+			const text = `👮 *MANAGE ADMINS*\n\n` + `👑 *Root Admins (.env):*\n${rootLines}\n\n` + `🛡 *Added Admins:*\n${extraLines}\n\n` + `Total Admins: *${rootAdmins.length + extraAdmins.length}*`;
 			const keyboard = [
-				[{ text: '➕ Add New Admin', callback_data: 'adm_admin_add', style: 'success' }],
+				[{
+					text: '➕ Add New Admin',
+					callback_data: 'adm_admin_add',
+					style: 'success'
+				}],
 			];
 			for (let i = 0; i < extraAdmins.length; i += 2) {
 				const row = extraAdmins.slice(i, i + 2).map((id) => ({
@@ -449,15 +446,22 @@ const initBot = (webAppUrl) => {
 				}));
 				keyboard.push(row);
 			}
-			keyboard.push([
-				{ text: '🔄 Refresh', callback_data: 'adm_admins', style: 'primary' },
-				{ text: '🔙 Back to Admin', callback_data: 'adm_home', style: 'danger' },
-			]);
+			keyboard.push([{
+				text: '🔄 Refresh',
+				callback_data: 'adm_admins',
+				style: 'primary'
+			}, {
+				text: '🔙 Back to Admin',
+				callback_data: 'adm_home',
+				style: 'danger'
+			}, ]);
 			await sendOrEdit(chatId, messageId, text, keyboard);
 		};
 		const getIstDateStr = (offsetDays = 0) => {
 			const dt = new Date(Date.now() + offsetDays * 86400000);
-			return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(dt);
+			return new Intl.DateTimeFormat('en-CA', {
+				timeZone: 'Asia/Kolkata'
+			}).format(dt);
 		};
 		const parseFlexibleDate = (raw) => {
 			const s = String(raw || '').trim();
@@ -535,17 +539,7 @@ const initBot = (webAppUrl) => {
 		const renderWalletAnalytics = async (chatId, messageId, spec = 'today') => {
 			const period = resolveStatsPeriod(spec);
 			const rep = await WalletRepo.getRevenueReport(period.start, period.end);
-			let text =
-				`📊 *WALLET ANALYTICS — ${period.label}*\n\n` +
-				`💰 *Total Revenue:* ₹${fmtInr(rep.totalRevenue)}\n` +
-				`✅ *Successful Payments:* ${rep.successfulPayments}\n` +
-				`📦 *Order Fees Collected:* ₹${fmtInr(rep.orderFeesTotal)} (${rep.orderFeesCount} orders)\n` +
-				`🧾 *Average Deposit Value:* ₹${fmtInr(rep.avgDeposit)}\n\n` +
-				`🏦 *BharatPe*\n` +
-				`Amount: ₹${fmtInr(rep.bharatpe.amount)} | Payments: ${rep.bharatpe.count}\n\n` +
-				`✍️ *Manual / Admin*\n` +
-				`Amount: ₹${fmtInr(rep.manual.amount)} | Credits: ${rep.manual.count}\n`;
-
+			let text = `📊 *WALLET ANALYTICS — ${period.label}*\n\n` + `💰 *Total Revenue:* ₹${fmtInr(rep.totalRevenue)}\n` + `✅ *Successful Payments:* ${rep.successfulPayments}\n` + `📦 *Order Fees Collected:* ₹${fmtInr(rep.orderFeesTotal)} (${rep.orderFeesCount} orders)\n` + `🧾 *Average Deposit Value:* ₹${fmtInr(rep.avgDeposit)}\n\n` + `🏦 *BharatPe*\n` + `Amount: ₹${fmtInr(rep.bharatpe.amount)} | Payments: ${rep.bharatpe.count}\n\n` + `✍️ *Manual / Admin*\n` + `Amount: ₹${fmtInr(rep.manual.amount)} | Credits: ${rep.manual.count}\n`;
 			if (rep.other.count > 0 || rep.other.amount > 0) {
 				text += `\n📌 *Other / Unclassified*\nAmount: ₹${fmtInr(rep.other.amount)} | Credits: ${rep.other.count}\n`;
 			}
@@ -553,31 +547,57 @@ const initBot = (webAppUrl) => {
 				text += `\n↩️ *Order Refunds*\nAmount: ₹${fmtInr(rep.refunds.amount)} | Refunds: ${rep.refunds.count}\n`;
 			}
 			text += `\n_Calculated from each transaction's timestamp in Asia/Kolkata._`;
-
 			const keyboard = [
-				[
-					{ text: '📊 Today', callback_data: 'adm_stats_today', style: spec === 'today' ? 'success' : 'primary' },
-					{ text: '📊 Yesterday', callback_data: 'adm_stats_yesterday', style: spec === 'yesterday' ? 'success' : 'primary' },
-				],
-				[
-					{ text: '📊 Last 7 Days', callback_data: 'adm_stats_7d', style: spec === '7d' ? 'success' : 'primary' },
-					{ text: '📊 This Month', callback_data: 'adm_stats_month', style: spec === 'month' ? 'success' : 'primary' },
-				],
-				[
-					{ text: '📅 Select Date', callback_data: 'adm_stats_pick_date', style: spec.startsWith('date:') ? 'success' : 'primary' },
-					{ text: '📅 Date Range', callback_data: 'adm_stats_pick_range', style: spec.startsWith('range:') ? 'success' : 'primary' },
-				],
-				[
-					{ text: '📊 All-Time Summary', callback_data: 'adm_stats_all', style: spec === 'all' ? 'success' : 'primary' },
-				],
-				[
-					{ text: '📥 Export Date CSV', callback_data: `adm_stats_csv_${spec}`, style: 'success' },
-					{ text: '📥 Export Range CSV', callback_data: 'adm_stats_csv_range', style: 'success' },
-				],
-				[
-					{ text: '🔄 Refresh', callback_data: `adm_stats_${spec}`, style: 'primary' },
-					{ text: '🔙 Back', callback_data: 'adm_home', style: 'danger' },
-				],
+				[{
+					text: '📊 Today',
+					callback_data: 'adm_stats_today',
+					style: spec === 'today' ? 'success' : 'primary'
+				}, {
+					text: '📊 Yesterday',
+					callback_data: 'adm_stats_yesterday',
+					style: spec === 'yesterday' ? 'success' : 'primary'
+				}, ],
+				[{
+					text: '📊 Last 7 Days',
+					callback_data: 'adm_stats_7d',
+					style: spec === '7d' ? 'success' : 'primary'
+				}, {
+					text: '📊 This Month',
+					callback_data: 'adm_stats_month',
+					style: spec === 'month' ? 'success' : 'primary'
+				}, ],
+				[{
+					text: '📅 Select Date',
+					callback_data: 'adm_stats_pick_date',
+					style: spec.startsWith('date:') ? 'success' : 'primary'
+				}, {
+					text: '📅 Date Range',
+					callback_data: 'adm_stats_pick_range',
+					style: spec.startsWith('range:') ? 'success' : 'primary'
+				}, ],
+				[{
+					text: '📊 All-Time Summary',
+					callback_data: 'adm_stats_all',
+					style: spec === 'all' ? 'success' : 'primary'
+				}, ],
+				[{
+					text: '📥 Export Date CSV',
+					callback_data: `adm_stats_csv_${spec}`,
+					style: 'success'
+				}, {
+					text: '📥 Export Range CSV',
+					callback_data: 'adm_stats_csv_range',
+					style: 'success'
+				}, ],
+				[{
+					text: '🔄 Refresh',
+					callback_data: `adm_stats_${spec}`,
+					style: 'primary'
+				}, {
+					text: '🔙 Back',
+					callback_data: 'adm_home',
+					style: 'danger'
+				}, ],
 			];
 			await sendOrEdit(chatId, messageId, text, keyboard);
 		};
@@ -587,9 +607,10 @@ const initBot = (webAppUrl) => {
 			const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
 			const rows = ['Timestamp (IST),User ID,Type,Source,Amount (INR),UTR,Order ID,Description'];
 			for (const t of rep.txns) {
-				const ts = t.createdAt
-					? new Date(t.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })
-					: '';
+				const ts = t.createdAt ? new Date(t.createdAt).toLocaleString('en-IN', {
+					timeZone: 'Asia/Kolkata',
+					hour12: false
+				}) : '';
 				const desc = String(t.description || '');
 				const hasUtr = Boolean(String(t.utr || '').trim());
 				let source = 'Other';
@@ -610,8 +631,7 @@ const initBot = (webAppUrl) => {
 						csvEsc(t.utr || ''),
 						csvEsc(t.orderId || ''),
 						csvEsc(desc),
-					].join(',')
-				);
+					].join(','));
 			}
 			const safeName = period.spec.replace(/[^a-zA-Z0-9_-]/g, '_');
 			const filename = `wallet_report_${safeName}.csv`;
@@ -636,10 +656,7 @@ const initBot = (webAppUrl) => {
 				BulkAccessRepo.listActive(),
 			]);
 			adminPending.delete(String(chatId));
-			const text = `🔐 *BULK LOGIN LIMITS*\n\n` +
-				`• *Default Limit (All Users):* ${cfg.defaultBulkLimit} JSON / file\n` +
-				`• *Active Custom Users:* ${activeList.length}\n\n` +
-				`Neeche se setting choose karein:`;
+			const text = `🔐 *BULK LOGIN LIMITS*\n\n` + `• *Default Limit (All Users):* ${cfg.defaultBulkLimit} JSON / file\n` + `• *Active Custom Users:* ${activeList.length}\n\n` + `Neeche se setting choose karein:`;
 			const keyboard = [
 				[{
 					text: `✏️ Set Default Limit (${cfg.defaultBulkLimit})`,
@@ -669,13 +686,8 @@ const initBot = (webAppUrl) => {
 				action: 'await_bulk_plan',
 				targetUid
 			});
-			const curLine = cur.isCustom
-				? `${cur.maxJson} JSON (Remaining: ${cur.remaining} • ${formatRemaining(cur.expiresAt)})`
-				: `${cur.maxJson} JSON (Default)`;
-			const text = `✅ *GRANT BULK LOGIN ACCESS*\n\n` +
-				`👤 *User ID:* \`${targetUid}\`\n` +
-				`📊 *Current:* ${curLine}\n\n` +
-				`Preset chunein **YA** chat me \`<days> <maxJson>\` bhejein (e.g. \`1 50\` = 1 day, 50 JSON):`;
+			const curLine = cur.isCustom ? `${cur.maxJson} JSON (Remaining: ${cur.remaining} • ${formatRemaining(cur.expiresAt)})` : `${cur.maxJson} JSON (Default)`;
+			const text = `✅ *GRANT BULK LOGIN ACCESS*\n\n` + `👤 *User ID:* \`${targetUid}\`\n` + `📊 *Current:* ${curLine}\n\n` + `Preset chunein **YA** chat me \`<days> <maxJson>\` bhejein (e.g. \`1 50\` = 1 day, 50 JSON):`;
 			const keyboard = [
 				[{
 					text: '1 Day / 50 JSON',
@@ -712,19 +724,25 @@ const initBot = (webAppUrl) => {
 			const list = await BulkAccessRepo.listActive();
 			if (!list.length) {
 				await sendOrEdit(chatId, messageId, `📋 *ACTIVE BULK ACCESS USERS*\n\nKoi custom access user abhi active nahi hai.`, [
-					[{ text: '🔙 Back', callback_data: 'adm_bulk_home', style: 'primary' }]
+					[{
+						text: '🔙 Back',
+						callback_data: 'adm_bulk_home',
+						style: 'primary'
+					}]
 				]);
 				return;
 			}
-			const lines = list.slice(0, 15).map((u, idx) =>
-				`${idx + 1}. \`${u.telegramUserId}\` — *${u.maxJson} JSON* (Used: ${u.usedCount || 0}) • ${formatRemaining(u.expiresAt)}`
-			);
+			const lines = list.slice(0, 15).map((u, idx) => `${idx + 1}. \`${u.telegramUserId}\` — *${u.maxJson} JSON* (Used: ${u.usedCount || 0}) • ${formatRemaining(u.expiresAt)}`);
 			const rows = list.slice(0, 10).map((u) => [{
 				text: `⚙️ ${u.telegramUserId} (${u.maxJson} • ${formatRemaining(u.expiresAt)})`,
 				callback_data: `adm_blk_usr_${u.telegramUserId}`,
 				style: 'primary'
 			}]);
-			rows.push([{ text: '🔙 Back', callback_data: 'adm_bulk_home', style: 'danger' }]);
+			rows.push([{
+				text: '🔙 Back',
+				callback_data: 'adm_bulk_home',
+				style: 'danger'
+			}]);
 			await sendOrEdit(chatId, messageId, `📋 *ACTIVE BULK ACCESS USERS (${list.length})*\n\n${lines.join('\n')}`, rows);
 		};
 		const executeBulkGrant = async (chatId, messageId, targetUid, days, maxJson) => {
@@ -740,10 +758,14 @@ const initBot = (webAppUrl) => {
 			}
 			await BulkAccessRepo.grant(targetUid, d, m);
 			adminPending.delete(String(chatId));
-			await sendOrEdit(chatId, messageId,
-				`✅ *Bulk Login Access Granted!*\n\n• *User ID:* \`${targetUid}\`\n• *Limit:* ${m} JSON\n• *Validity:* ${d} Day${d > 1 ? 's' : ''}`,
-				[[{ text: '🔐 Back to Bulk Limits', callback_data: 'adm_bulk_home', style: 'primary' }]]
-			);
+			await sendOrEdit(chatId, messageId, `✅ *Bulk Login Access Granted!*\n\n• *User ID:* \`${targetUid}\`\n• *Limit:* ${m} JSON\n• *Validity:* ${d} Day${d > 1 ? 's' : ''}`,
+				[
+					[{
+						text: '🔐 Back to Bulk Limits',
+						callback_data: 'adm_bulk_home',
+						style: 'primary'
+					}]
+				]);
 			if (/^\d+$/.test(String(targetUid)) && String(targetUid) !== String(chatId)) {
 				tgApi('sendMessage', {
 					chat_id: targetUid,
@@ -1470,39 +1492,50 @@ const initBot = (webAppUrl) => {
 					const usernameTxt = u.username ? `@${u.username}` : 'No username';
 					const curLim = await BulkAccessRepo.getEffectiveLimit(uid, false);
 					const adminIds = getAdminIds();
-					await Promise.all(adminIds.map((aid) =>
-						tgApi('sendMessage', {
-							chat_id: aid,
-							text: `🙋 *BULK LOGIN ACCESS REQUEST*\n\n• *User:* ${displayName} (${usernameTxt})\n• *User ID:* \`${uid}\`\n• *Current Limit:* ${curLim.maxJson} JSON${curLim.isCustom ? ` (Rem: ${curLim.remaining} • ${formatRemaining(curLim.expiresAt)})` : ' (Default)'}`,
-							parse_mode: 'Markdown',
-							reply_markup: {
-								inline_keyboard: [[{
+					await Promise.all(adminIds.map((aid) => tgApi('sendMessage', {
+						chat_id: aid,
+						text: `🙋 *BULK LOGIN ACCESS REQUEST*\n\n• *User:* ${displayName} (${usernameTxt})\n• *User ID:* \`${uid}\`\n• *Current Limit:* ${curLim.maxJson} JSON${curLim.isCustom ? ` (Rem: ${curLim.remaining} • ${formatRemaining(curLim.expiresAt)})` : ' (Default)'}`,
+						parse_mode: 'Markdown',
+						reply_markup: {
+							inline_keyboard: [
+								[{
 									text: '✅ Approve / Set Limit',
 									callback_data: `adm_blk_usr_${uid}`,
 									style: 'success'
-								}]]
-							}
-						}).catch(() => {})
-					));
-					await sendOrEdit(chatId, messageId,
-						`✅ *Request Sent!*\n\nAapki Bulk Login access request Admin ko bhej di gayi hai.\nJaise hi approve hogi, aapko Telegram par notification mil jayega.`,
-						[[{ text: '🔙 Back', callback_data: 'bulk_login_cancel', style: 'primary' }]]
-					);
+								}]
+							]
+						}
+					}).catch(() => {})));
+					await sendOrEdit(chatId, messageId, `✅ *Request Sent!*\n\nAapki Bulk Login access request Admin ko bhej di gayi hai.\nJaise hi approve hogi, aapko Telegram par notification mil jayega.`,
+						[
+							[{
+								text: '🔙 Back',
+								callback_data: 'bulk_login_cancel',
+								style: 'primary'
+							}]
+						]);
 				} else if (data === 'bulk_refer_home') {
 					const botUsername = String(process.env.BOT_USERNAME || 'Toingpro_bot').replace(/^@/, '');
 					const refLink = `https://t.me/${botUsername}?start=ref_${uid}`;
 					const lim = await BulkAccessRepo.getEffectiveLimit(uid, isAdminUser(uid));
 					const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(refLink)}&text=${encodeURIComponent('Toing Pro Bot join karo aur Bulk Login JSON check + instant orders karo!')}`;
-					const text = `🎁 *REFER & EARN (+10 JSON / REFER)*\n\n` +
-						`Apna link dosto ke saath share karein.\nHar new user join karne par aapko **+10 JSON** Bulk Login limit milegi!\n\n` +
-						`• *Total Refers:* ${lim.referCount}\n` +
-						`• *Available Bonus:* +${lim.bonusJson} JSON\n` +
-						`• *Current Limit:* ${lim.isUnlimited ? 'Unlimited' : `${lim.remaining} JSON`}\n\n` +
-						`🔗 *Your Link:*\n\`${refLink}\``;
+					const text = `🎁 *REFER & EARN (+10 JSON / REFER)*\n\n` + `Apna link dosto ke saath share karein.\nHar new user join karne par aapko **+10 JSON** Bulk Login limit milegi!\n\n` + `• *Total Refers:* ${lim.referCount}\n` + `• *Available Bonus:* +${lim.bonusJson} JSON\n` + `• *Current Limit:* ${lim.isUnlimited ? 'Unlimited' : `${lim.remaining} JSON`}\n\n` + `🔗 *Your Link:*\n\`${refLink}\``;
 					await sendOrEdit(chatId, messageId, text, [
-						[{ text: '📲 Share Link', url: shareUrl, style: 'success' }],
-						[{ text: '📥 Bulk Login', callback_data: 'bulk_login_start', style: 'primary' }],
-						[{ text: '🔙 Main Menu', callback_data: 'bulk_login_cancel', style: 'danger' }],
+						[{
+							text: '📲 Share Link',
+							url: shareUrl,
+							style: 'success'
+						}],
+						[{
+							text: '📥 Bulk Login',
+							callback_data: 'bulk_login_start',
+							style: 'primary'
+						}],
+						[{
+							text: '🔙 Main Menu',
+							callback_data: 'bulk_login_cancel',
+							style: 'danger'
+						}],
 					]);
 				} else if (data === 'bulk_login_start') {
 					const lim = await BulkAccessRepo.getEffectiveLimit(uid, isAdminUser(uid));
@@ -1510,11 +1543,7 @@ const initBot = (webAppUrl) => {
 						createdAt: Date.now()
 					});
 					const bonusNote = lim.bonusJson > 0 ? ` + *${lim.bonusJson} Bonus*` : '';
-					const limLine = lim.isUnlimited
-						? `• *Your Limit:* Unlimited (Admin)`
-						: (lim.isCustom
-							? `• *Your Limit:* ${lim.maxJson} JSON${bonusNote} (*Remaining:* ${lim.remaining} • ${formatRemaining(lim.expiresAt)})`
-							: `• *Your Limit:* ${lim.maxJson} JSON per file${bonusNote} (*Total:* ${lim.remaining})`);
+					const limLine = lim.isUnlimited ? `• *Your Limit:* Unlimited (Admin)` : (lim.isCustom ? `• *Your Limit:* ${lim.maxJson} JSON${bonusNote} (*Remaining:* ${lim.remaining} • ${formatRemaining(lim.expiresAt)})` : `• *Your Limit:* ${lim.maxJson} JSON per file${bonusNote} (*Total:* ${lim.remaining})`);
 					const kb = [];
 					if (!lim.isUnlimited) {
 						kb.push([{
@@ -1532,10 +1561,7 @@ const initBot = (webAppUrl) => {
 						callback_data: 'bulk_login_cancel',
 						style: 'danger'
 					}]);
-					await sendOrEdit(chatId, messageId,
-						`📥 *BULK LOGIN*\n\n${limLine}\n\nApni \`.zip\`, \`.json\` ya \`.txt\` file send karein.\n\n• Sirf *NAVI ON* ya *FC ₹50+* accounts Mini App me save honge.\n• Alag files (*Both / NAVI / FC / No Offer*) mil jayengi.`,
-						kb
-					);
+					await sendOrEdit(chatId, messageId, `📥 *BULK LOGIN*\n\n${limLine}\n\nApni \`.zip\`, \`.json\` ya \`.txt\` file send karein.\n\n• Sirf *NAVI ON* ya *FC ₹50+* accounts Mini App me save honge.\n• Alag files (*Both / NAVI / FC / No Offer*) mil jayengi.`, kb);
 				} else if (data === 'bulk_export_start') {
 					const accounts = await AccountRepo.getAll(uid);
 					if (!accounts || accounts.length === 0) {
@@ -1681,23 +1707,41 @@ const initBot = (webAppUrl) => {
 						const targetUid = data.slice('adm_u_'.length);
 						await renderUserDetail(chatId, messageId, targetUid);
 					} else if (data === 'adm_stats_pick_date') {
-						adminPending.set(uid, { action: 'await_stats_date' });
-						await sendOrEdit(chatId, messageId,
-							`📅 *SELECT DATE*\n\nDate bhejein format \`YYYY-MM-DD\` ya \`DD-MM-YYYY\` me:\n• Example: \`${getIstDateStr(0)}\``,
-							[[{ text: '🔙 Cancel', callback_data: 'adm_stats_today', style: 'danger' }]]
-						);
+						adminPending.set(uid, {
+							action: 'await_stats_date'
+						});
+						await sendOrEdit(chatId, messageId, `📅 *SELECT DATE*\n\nDate bhejein format \`YYYY-MM-DD\` ya \`DD-MM-YYYY\` me:\n• Example: \`${getIstDateStr(0)}\``,
+							[
+								[{
+									text: '🔙 Cancel',
+									callback_data: 'adm_stats_today',
+									style: 'danger'
+								}]
+							]);
 					} else if (data === 'adm_stats_pick_range') {
-						adminPending.set(uid, { action: 'await_stats_range' });
-						await sendOrEdit(chatId, messageId,
-							`📅 *SELECT DATE RANGE*\n\nStart aur End date bhejein:\n• Example: \`${getIstDateStr(-6)} to ${getIstDateStr(0)}\`\n• Ya: \`${getIstDateStr(-6)} ${getIstDateStr(0)}\``,
-							[[{ text: '🔙 Cancel', callback_data: 'adm_stats_today', style: 'danger' }]]
-						);
+						adminPending.set(uid, {
+							action: 'await_stats_range'
+						});
+						await sendOrEdit(chatId, messageId, `📅 *SELECT DATE RANGE*\n\nStart aur End date bhejein:\n• Example: \`${getIstDateStr(-6)} to ${getIstDateStr(0)}\`\n• Ya: \`${getIstDateStr(-6)} ${getIstDateStr(0)}\``,
+							[
+								[{
+									text: '🔙 Cancel',
+									callback_data: 'adm_stats_today',
+									style: 'danger'
+								}]
+							]);
 					} else if (data === 'adm_stats_csv_range') {
-						adminPending.set(uid, { action: 'await_stats_csv_range' });
-						await sendOrEdit(chatId, messageId,
-							`📥 *EXPORT RANGE CSV*\n\nStart aur End date bhejein CSV download ke liye:\n• Example: \`${getIstDateStr(-6)} to ${getIstDateStr(0)}\``,
-							[[{ text: '🔙 Cancel', callback_data: 'adm_stats_today', style: 'danger' }]]
-						);
+						adminPending.set(uid, {
+							action: 'await_stats_csv_range'
+						});
+						await sendOrEdit(chatId, messageId, `📥 *EXPORT RANGE CSV*\n\nStart aur End date bhejein CSV download ke liye:\n• Example: \`${getIstDateStr(-6)} to ${getIstDateStr(0)}\``,
+							[
+								[{
+									text: '🔙 Cancel',
+									callback_data: 'adm_stats_today',
+									style: 'danger'
+								}]
+							]);
 					} else if (data.startsWith('adm_stats_csv_')) {
 						const spec = data.slice('adm_stats_csv_'.length) || 'today';
 						await exportStatsCsv(chatId, spec);
@@ -1709,17 +1753,29 @@ const initBot = (webAppUrl) => {
 						await renderBulkLimitsHome(chatId, messageId);
 					} else if (data === 'adm_bulk_def') {
 						const cur = await SettingsRepo.get();
-						adminPending.set(uid, { action: 'await_bulk_default' });
-						await sendOrEdit(chatId, messageId,
-							`✏️ *SET DEFAULT BULK LOGIN LIMIT*\n\n• *Current Default:* ${cur.defaultBulkLimit} JSON\n\nNayi default limit number bhejein (e.g. \`5\`, \`10\`, \`20\`):`,
-							[[{ text: '🔙 Cancel', callback_data: 'adm_bulk_home', style: 'danger' }]]
-						);
+						adminPending.set(uid, {
+							action: 'await_bulk_default'
+						});
+						await sendOrEdit(chatId, messageId, `✏️ *SET DEFAULT BULK LOGIN LIMIT*\n\n• *Current Default:* ${cur.defaultBulkLimit} JSON\n\nNayi default limit number bhejein (e.g. \`5\`, \`10\`, \`20\`):`,
+							[
+								[{
+									text: '🔙 Cancel',
+									callback_data: 'adm_bulk_home',
+									style: 'danger'
+								}]
+							]);
 					} else if (data === 'adm_bulk_grant') {
-						adminPending.set(uid, { action: 'await_bulk_uid' });
-						await sendOrEdit(chatId, messageId,
-							`➕ *GRANT BULK LOGIN ACCESS*\n\nUser ka *Telegram User ID* chat me bhejein:`,
-							[[{ text: '🔙 Cancel', callback_data: 'adm_bulk_home', style: 'danger' }]]
-						);
+						adminPending.set(uid, {
+							action: 'await_bulk_uid'
+						});
+						await sendOrEdit(chatId, messageId, `➕ *GRANT BULK LOGIN ACCESS*\n\nUser ka *Telegram User ID* chat me bhejein:`,
+							[
+								[{
+									text: '🔙 Cancel',
+									callback_data: 'adm_bulk_home',
+									style: 'danger'
+								}]
+							]);
 					} else if (data === 'adm_bulk_list') {
 						await renderBulkActiveList(chatId, messageId);
 					} else if (data.startsWith('adm_blk_usr_')) {
@@ -1728,25 +1784,38 @@ const initBot = (webAppUrl) => {
 					} else if (data.startsWith('adm_blk_rev_')) {
 						const targetUid = data.slice('adm_blk_rev_'.length);
 						await BulkAccessRepo.revoke(targetUid);
-						await sendOrEdit(chatId, messageId,
-							`🗑 Custom Bulk Login access revoked for \`${targetUid}\`. Ab user default limit par hai.`,
-							[[{ text: '🔐 Back to Bulk Limits', callback_data: 'adm_bulk_home', style: 'primary' }]]
-						);
+						await sendOrEdit(chatId, messageId, `🗑 Custom Bulk Login access revoked for \`${targetUid}\`. Ab user default limit par hai.`,
+							[
+								[{
+									text: '🔐 Back to Bulk Limits',
+									callback_data: 'adm_bulk_home',
+									style: 'primary'
+								}]
+							]);
 					} else if (data === 'adm_admins') {
 						adminPending.delete(uid);
 						await renderAdminsPanel(chatId, messageId);
 					} else if (data === 'adm_admin_add') {
-						adminPending.set(uid, { action: 'await_add_admin' });
-						await sendOrEdit(chatId, messageId,
-							`➕ *ADD NEW ADMIN*\n\nJis user ko Admin banana hai uska *Telegram User ID* chat me bhejein (e.g. \`1649428638\`):\n\n_(User ko /start karne par 👑 Admin Panel button mil jayega)_`,
-							[[{ text: '🔙 Cancel', callback_data: 'adm_admins', style: 'danger' }]]
-						);
+						adminPending.set(uid, {
+							action: 'await_add_admin'
+						});
+						await sendOrEdit(chatId, messageId, `➕ *ADD NEW ADMIN*\n\nJis user ko Admin banana hai uska *Telegram User ID* chat me bhejein (e.g. \`1649428638\`):\n\n_(User ko /start karne par 👑 Admin Panel button mil jayega)_`,
+							[
+								[{
+									text: '🔙 Cancel',
+									callback_data: 'adm_admins',
+									style: 'danger'
+								}]
+							]);
 					} else if (data.startsWith('adm_admin_rem_')) {
 						const targetUid = data.slice('adm_admin_rem_'.length);
 						const remRes = await SettingsRepo.removeAdmin(targetUid);
 						if (!remRes.success) {
 							if (ctx.answerCallbackQuery) {
-								await ctx.answerCallbackQuery({ text: `❌ ${remRes.error}`, show_alert: true }).catch(() => {});
+								await ctx.answerCallbackQuery({
+									text: `❌ ${remRes.error}`,
+									show_alert: true
+								}).catch(() => {});
 							}
 						} else {
 							await tgApi('sendMessage', {
@@ -1876,11 +1945,13 @@ const initBot = (webAppUrl) => {
 					text: `⚠️ *BULK LOGIN LIMIT EXCEEDED!*\n\n• *File me JSON:* ${entries.length}\n• *Aapki Remaining Limit:* ${lim.remaining} JSON${lim.isCustom ? ` (${formatRemaining(lim.expiresAt)})` : ' (Default Limit)'}\n\nZyada JSON check karne ke liye Admin se access request karein:`,
 					parse_mode: 'Markdown',
 					reply_markup: {
-						inline_keyboard: [[{
-							text: '🙋 Request More Access',
-							callback_data: 'bulk_login_request',
-							style: 'success'
-						}]]
+						inline_keyboard: [
+							[{
+								text: '🙋 Request More Access',
+								callback_data: 'bulk_login_request',
+								style: 'success'
+							}]
+						]
 					}
 				});
 				return;
@@ -1927,7 +1998,12 @@ const initBot = (webAppUrl) => {
 					}
 					try {
 						if (typeof SwiggyService.ensureToingSession === 'function') {
-							const upg = await SwiggyService.ensureToingSession({ tid, token, sid, deviceId });
+							const upg = await SwiggyService.ensureToingSession({
+								tid,
+								token,
+								sid,
+								deviceId
+							});
 							if (upg?.upgraded && upg.tid) {
 								tid = upg.tid;
 								sid = upg.sid || sid;
@@ -2109,22 +2185,66 @@ const initBot = (webAppUrl) => {
 				});
 			}
 			if (offerLines.length > 0) {
-				await tgSendDocument(chatId, 'bulk_login_offers.txt', offerLines.join('\n'), `📊 OFFER CHECK REPORT (${liveCount} LIVE | NAVI: ${naviCount} | FC: ${fcCount})`, 'text/plain');
+				await tgSendDocument(chatId, 'bulk_login_offers.txt', offerLines.join('\n'), `📊
+			OFFER CHECK REPORT($ {
+					liveCount
+				}
+				LIVE | NAVI: $ {
+					naviCount
+				} | FC: $ {
+					fcCount
+				})`, 'text/plain');
 			}
 			if (bothOffersJson.length > 0) {
-				await tgSendDocument(chatId, `NAVI_FC50_BOTH_${bothOffersJson.length}_SESSIONS.json`, JSON.stringify(bothOffersJson, null, 2), `🔥 BOTH NAVI + FC50 — ${bothOffersJson.length} ACCOUNTS`, 'application/json');
+				await tgSendDocument(chatId, `
+			NAVI_FC50_BOTH_$ {
+				bothOffersJson.length
+			}
+			_SESSIONS.json`, JSON.stringify(bothOffersJson, null, 2), `🔥
+			BOTH NAVI + FC50— $ {
+				bothOffersJson.length
+			}
+			ACCOUNTS`, 'application/json');
 			}
 			if (naviOnJson.length > 0) {
-				await tgSendDocument(chatId, `NAVI_ON_${naviOnJson.length}_SESSIONS.json`, JSON.stringify(naviOnJson, null, 2), `🎟 NAVI ON — ${naviOnJson.length} ACCOUNTS`, 'application/json');
+				await tgSendDocument(chatId, `
+			NAVI_ON_$ {
+				naviOnJson.length
+			}
+			_SESSIONS.json`, JSON.stringify(naviOnJson, null, 2), `🎟
+			NAVI ON— $ {
+				naviOnJson.length
+			}
+			ACCOUNTS`, 'application/json');
 			}
 			if (fcActiveJson.length > 0) {
-				await tgSendDocument(chatId, `FC_ACTIVE_${fcActiveJson.length}_SESSIONS.json`, JSON.stringify(fcActiveJson, null, 2), `⚡ FC ACTIVE — ${fcActiveJson.length} ACCOUNTS`, 'application/json');
+				await tgSendDocument(chatId, `
+			FC_ACTIVE_$ {
+				fcActiveJson.length
+			}
+			_SESSIONS.json`, JSON.stringify(fcActiveJson, null, 2), `⚡
+			FC ACTIVE— $ {
+				fcActiveJson.length
+			}
+			ACCOUNTS`, 'application/json');
 			}
 			if (noOfferJson.length > 0) {
-				await tgSendDocument(chatId, `NO_OFFER_${noOfferJson.length}_SESSIONS.json`, JSON.stringify(noOfferJson, null, 2), `🚫 NO OFFER / USED — ${noOfferJson.length} ACCOUNTS`, 'application/json');
+				await tgSendDocument(chatId, `
+			NO_OFFER_$ {
+				noOfferJson.length
+			}
+			_SESSIONS.json`, JSON.stringify(noOfferJson, null, 2), `🚫
+			NO OFFER / USED— $ {
+				noOfferJson.length
+			}
+			ACCOUNTS`, 'application/json');
 			}
 			if (failed.length > 0) {
-				await tgSendDocument(chatId, 'bulk_login_failed.txt', failed.join('\n'), `❌ ${failed.length} ACCOUNTS WERE DEAD OR COULD NOT BE ADDED`, 'text/plain');
+				await tgSendDocument(chatId, 'bulk_login_failed.txt', failed.join('\n'), `❌
+			$ {
+				failed.length
+			}
+			ACCOUNTS WERE DEAD OR COULD NOT BE ADDED`, 'text/plain');
 			}
 		};
 		// Interactive Wallet Deposit + Admin text input handler
@@ -2152,386 +2272,391 @@ const initBot = (webAppUrl) => {
 								});
 								return;
 							}
-							const dl = await axios.get(`https://api.telegram.org/file/bot${token}/${filePath}`, {
-								responseType: 'arraybuffer',
-								timeout: 30000,
-							});
-							const fileBuf = Buffer.isBuffer(dl.data) ? dl.data : Buffer.from(dl.data);
-							const docName = String(msg.document.file_name || filePath || '').toLowerCase();
-							const isZip = docName.endsWith('.zip') || (fileBuf.length >= 4 && fileBuf[0] === 0x50 && fileBuf[1] === 0x4b && fileBuf[2] === 0x03 && fileBuf[3] === 0x04);
-							if (isZip) {
-								const extracted = extractTextFilesFromZip(fileBuf);
-								if (extracted.length === 0) {
-									await tgApi('sendMessage', {
-										chat_id: chatId,
-										text: '❌ Is `.zip` file ke andar koi `.json` ya `.txt` file nahi mili.',
-										parse_mode: 'Markdown',
-									});
-									return;
-								}
-								rawContent = extracted.map((f) => f.content).join('\n');
-							} else {
-								rawContent = fileBuf.toString('utf8');
-							}
-						} else {
-							rawContent = text;
-						}
-						await processBulkLogin(chatId, uid, rawContent);
-					} catch (err) {
-						console.error('[Telegram Bot Bulk Login Error]:', err.message);
-						await tgApi('sendMessage', {
-							chat_id: chatId,
-							text: '❌ Bulk login error: ' + err.message
-						}).catch(() => {});
-					}
-				})();
-				return;
-			}
-			const admPending = isAdminUser(uid) ? adminPending.get(uid) : null;
-			if (admPending && admPending.action === 'await_broadcast' && msg.message_id) {
-				adminPending.delete(uid);
-				const broadcastMsgId = msg.message_id;
-				(async () => {
-					try {
-						const ids = await WalletRepo.getAllUserIds();
-						await tgApi('sendMessage', {
-							chat_id: chatId,
-							text: `⏳ Broadcasting in background to *${ids.length}* users... (Bot fast rahega!)`,
-							parse_mode: 'Markdown'
-						});
-						let sent = 0;
-						let failed = 0;
-						const BATCH_SIZE = 15;
-						for (let i = 0; i < ids.length; i += BATCH_SIZE) {
-							const batch = ids.slice(i, i + BATCH_SIZE);
-							await Promise.all(batch.map(async (targetId) => {
-								try {
-									await tgApi('copyMessage', {
-										chat_id: targetId,
-										from_chat_id: chatId,
-										message_id: broadcastMsgId,
-									});
-									sent++;
-								} catch (e) {
-									const retryAfter = e?.response?.data?.parameters?.retry_after;
-									if (retryAfter) {
-										await new Promise((r) => setTimeout(r, (Number(retryAfter) + 1) * 1000));
-										try {
-											await tgApi('copyMessage', {
-												chat_id: targetId,
-												from_chat_id: chatId,
-												message_id: broadcastMsgId,
-											});
-											sent++;
-											return;
-										} catch (e2) {}
-									}
-									failed++;
-								}
-							}));
-							if (i + BATCH_SIZE < ids.length) {
-								await new Promise((r) => setTimeout(r, 550));
-							}
-						}
-						await tgApi('sendMessage', {
-							chat_id: chatId,
-							text: `✅ *BROADCAST COMPLETE!*\n\n• *Total Users:* ${ids.length}\n• *Sent:* ${sent}\n• *Failed / Blocked:* ${failed}`,
-							parse_mode: 'Markdown',
-							reply_markup: {
-								inline_keyboard: [
-									[{
-										text: '🔙 Admin Panel',
-										callback_data: 'adm_home',
-										style: 'primary'
-									}]
-								]
-							}
-						});
-					} catch (err) {
-						console.error('[Telegram Bot Broadcast Error]:', err.message);
-						await tgApi('sendMessage', {
-							chat_id: chatId,
-							text: '❌ Broadcast failed: ' + err.message
-						}).catch(() => {});
-					}
-				})();
-				return;
-			}
-			if (!text) return;
-			const wPending = walletPending.get(uid);
-			if (wPending && wPending.step === 'await_amount') {
-				try {
-					const cfg = await SettingsRepo.get();
-					const minDeposit = Number(cfg?.minDeposit ?? 15);
-					const amt = Math.round(Number(text));
-					if (!amt || isNaN(amt) || amt < minDeposit) {
-						await tgApi('sendMessage', {
-							chat_id: chatId,
-							text: `❌ Minimum deposit is ₹${minDeposit}. Please send a valid amount (e.g. ${minDeposit}).`,
-						});
-						return;
-					}
-					walletPending.delete(uid);
-					const depId = 'DEP' + Date.now() + Math.random().toString(16).slice(2, 8).toUpperCase();
-					const {
-						upiUri,
-						qrUrl
-					} = BharatPeService.buildUpiPayment(amt, depId);
-					if (!upiUri || !qrUrl) {
-						await tgApi('sendMessage', {
-							chat_id: chatId,
-							text: '❌ BharatPe UPI ID is not configured on server.'
-						});
-						return;
-					}
-					botDeposits.set(depId, {
-						uid,
-						chatId,
-						amount: amt,
-						createdAt: Date.now()
-					});
-					await tgApi('sendPhoto', {
-						chat_id: chatId,
-						photo: qrUrl,
-						caption: `<b>PAY ₹${amt}</b>\n<code>${depId}</code>\nPAY WITH ANY UPI APP, THEN TAP CHECK PAYMENT.`,
-						parse_mode: 'HTML',
-						reply_markup: {
-							inline_keyboard: [
-								[{
-									text: '✅ CHECK PAYMENT',
-									callback_data: `dep_chk_${depId}`,
-									style: 'success'
-								}, {
-									text: '❌ CANCEL',
-									callback_data: `dep_can_${depId}`,
-									style: 'danger'
-								}, ],
-							],
-						},
-					});
-				} catch (err) {
-					console.error('[Telegram Bot Deposit Error]:', err.message);
-					await tgApi('sendMessage', {
-						chat_id: chatId,
-						text: '❌ Failed to generate deposit QR. Please try again.'
-					}).catch(() => {});
-				}
-				return;
-			}
-			if (!isAdminUser(uid)) return;
-			const pending = adminPending.get(uid);
-			if (!pending) return;
-			try {
-				if (pending.action === 'await_channel') {
-					const parts = text.split(/\s+/);
-					let ch = parts[0];
-					let url = parts[1] || '';
-					if (ch.startsWith('https://t.me/') && !ch.includes('+')) {
-						const uname = ch.replace('https://t.me/', '').split('/')[0];
-						url = ch;
-						ch = `@${uname}`;
-					} else if (ch.startsWith('@') && !url) {
-						url = `https://t.me/${ch.slice(1)}`;
-					}
-					await SettingsRepo.update({
-						forceJoinChannel: ch,
-						forceJoinUrl: url,
-						forceJoinEnabled: true
-					});
-					adminPending.delete(uid);
-					await renderChannelSetup(uid, null);
-				} else if (pending.action === 'await_user_search') {
-					const targetUid = text.replace(/[^a-zA-Z0-9_-]/g, '');
-					if (!targetUid) {
-						await tgApi('sendMessage', {
-							chat_id: uid,
-							text: '❌ Invalid User ID. Please send a valid Telegram User ID.'
-						});
-						return;
-					}
-					adminPending.delete(uid);
-					await renderUserDetail(uid, null, targetUid);
-				} else if (pending.action === 'await_utr_search') {
-					const cleanUtr = text.replace(/\s+/g, '').replace(/[^a-zA-Z0-9_-]/g, '');
-					if (!cleanUtr || cleanUtr.length < 4) {
-						await tgApi('sendMessage', {
-							chat_id: uid,
-							text: '❌ Invalid UTR. Please send a valid UTR / RRN number (min 4 characters).'
-						});
-						return;
-					}
-					adminPending.delete(uid);
-					await renderUtrDetail(uid, null, cleanUtr);
-				} else if (pending.action === 'await_wallet_uid') {
-					const targetUid = text.replace(/[^a-zA-Z0-9_-]/g, '');
-					if (!targetUid) {
-						await tgApi('sendMessage', {
-							chat_id: uid,
-							text: '❌ Invalid User ID. Please send a valid Telegram User ID.'
-						});
-						return;
-					}
-					await renderWalletAmountPicker(uid, null, pending.mode, targetUid);
-				} else if (pending.action === 'await_wallet_amount') {
-					await executeWalletAdjust(uid, null, pending.mode, pending.targetUid, text);
-				} else if (pending.action === 'await_mass_credit_amt') {
-					const amt = Math.abs(Number(text));
-					if (!amt || isNaN(amt) || amt <= 0) {
-						await tgApi('sendMessage', {
-							chat_id: uid,
-							text: '❌ Invalid amount. Positive number enter karein (e.g. `20`).'
-						});
-						return;
-					}
-					await renderMassCreditConfirm(uid, null, amt);
-				} else if (pending.action === 'await_bulk_default') {
-					const limNum = Math.round(Number(text));
-					if (!limNum || isNaN(limNum) || limNum < 1) {
-						await tgApi('sendMessage', {
-							chat_id: uid,
-							text: '❌ Valid positive number bhejein (e.g. `5`, `10`, `20`).',
-							parse_mode: 'Markdown'
-						});
-						return;
-					}
-					await SettingsRepo.update({ defaultBulkLimit: limNum });
-					adminPending.delete(uid);
-					await renderBulkLimitsHome(uid, null);
-				} else if (pending.action === 'await_bulk_uid') {
-					const targetUid = text.replace(/[^a-zA-Z0-9_-]/g, '');
-					if (!targetUid) {
-						await tgApi('sendMessage', {
-							chat_id: uid,
-							text: '❌ Invalid User ID. Please send a valid Telegram User ID.'
-						});
-						return;
-					}
-					await renderBulkGrantPicker(uid, null, targetUid);
-				} else if (pending.action === 'await_bulk_plan') {
-					const parts = text.trim().split(/\s+/);
-					if (parts.length < 2 || isNaN(Number(parts[0])) || isNaN(Number(parts[1]))) {
-						await tgApi('sendMessage', {
-							chat_id: uid,
-							text: '❌ Format: `<days> <maxJson>` (e.g. `1 50` = 1 day, 50 JSON)',
-							parse_mode: 'Markdown'
-						});
-						return;
-					}
-					await executeBulkGrant(uid, null, pending.targetUid, Number(parts[0]), Number(parts[1]));
-				} else if (pending.action === 'await_fees') {
-					const parts = text.split(/\s+/);
-					if (parts.length < 2 || isNaN(Number(parts[0])) || isNaN(Number(parts[1]))) {
-						await tgApi('sendMessage', {
-							chat_id: uid,
-							text: '❌ Format: `<orderFee> <minDeposit>` (e.g. `3 15`)',
-							parse_mode: 'Markdown'
-						});
-						return;
-					}
-					await SettingsRepo.update({
-						orderFee: Number(parts[0]),
-						minDeposit: Number(parts[1])
-					});
-					adminPending.delete(uid);
-					await renderAdminHome(uid, null);
-				} else if (pending.action === 'await_add_admin') {
-					const targetUid = text.replace(/[^0-9]/g, '').trim();
-					if (!targetUid || targetUid.length < 5) {
-						await tgApi('sendMessage', {
-							chat_id: uid,
-							text: '❌ Valid numeric Telegram User ID bhejein (e.g. `1649428638`).',
-							parse_mode: 'Markdown',
-						});
-						return;
-					}
-					const addRes = await SettingsRepo.addAdmin(targetUid);
-					adminPending.delete(uid);
-					if (addRes.success) {
-						await tgApi('sendMessage', {
-							chat_id: targetUid,
-							text: '👑 *Congratulations!* Aapko *Toing Pro* bot ka Admin bana diya gaya hai.\n\n/start ya /admin bhej kar Admin Panel open karein.',
-							parse_mode: 'Markdown',
-						}).catch(() => {});
-					}
-					await renderAdminsPanel(uid, null);
-				} else if (pending.action === 'await_stats_date') {
-					const parsed = parseFlexibleDate(text);
-					if (!parsed || isNaN(new Date(`${parsed}T00:00:00+05:30`).getTime())) {
-						await tgApi('sendMessage', {
-							chat_id: uid,
-							text: `❌ Invalid date. Format \`YYYY-MM-DD\` ya \`DD-MM-YYYY\` me bhejein (e.g. \`${getIstDateStr(0)}\`).`,
-							parse_mode: 'Markdown'
-						});
-						return;
-					}
-					adminPending.delete(uid);
-					await renderWalletAnalytics(uid, null, `date:${parsed}`);
-				} else if (pending.action === 'await_stats_range' || pending.action === 'await_stats_csv_range') {
-					const tokens = text.replace(/\bto\b/gi, ' ').trim().split(/[\s,]+/).filter(Boolean);
-					const s = parseFlexibleDate(tokens[0]);
-					const e = parseFlexibleDate(tokens[1]);
-					if (!s || !e || isNaN(new Date(`${s}T00:00:00+05:30`).getTime()) || isNaN(new Date(`${e}T00:00:00+05:30`).getTime())) {
-						await tgApi('sendMessage', {
-							chat_id: uid,
-							text: `❌ Invalid range. Format: \`${getIstDateStr(-6)} to ${getIstDateStr(0)}\``,
-							parse_mode: 'Markdown'
-						});
-						return;
-					}
-					const [startStr, endStr] = s <= e ? [s, e] : [e, s];
-					const isCsv = pending.action === 'await_stats_csv_range';
-					adminPending.delete(uid);
-					if (isCsv) {
-						await exportStatsCsv(uid, `range:${startStr}:${endStr}`);
-					} else {
-						await renderWalletAnalytics(uid, null, `range:${startStr}:${endStr}`);
-					}
-				}
-			} catch (err) {
-				console.error('[Telegram Bot Admin Input Error]:', err.message);
-			}
+							const dl = await axios.get(`
+			https: //api.telegram.org/file/bot${token}/${filePath}`, {
+				responseType: 'arraybuffer',
+				timeout: 30000,
 		});
-		if (typeof bot.catch === 'function') {
-			bot.catch((err) => {
-				console.error('[Telegram Bot] Update handler error:', err?.message || err);
+	const fileBuf = Buffer.isBuffer(dl.data) ? dl.data : Buffer.from(dl.data);
+	const docName = String(msg.document.file_name || filePath || '').toLowerCase();
+	const isZip = docName.endsWith('.zip') || (fileBuf.length >= 4 && fileBuf[0] === 0x50 && fileBuf[1] === 0x4b && fileBuf[2] === 0x03 && fileBuf[3] === 0x04);
+	if (isZip) {
+		const extracted = extractTextFilesFromZip(fileBuf);
+		if (extracted.length === 0) {
+			await tgApi('sendMessage', {
+				chat_id: chatId,
+				text: '❌ Is `.zip` file ke andar koi `.json` ya `.txt` file nahi mili.',
+				parse_mode: 'Markdown',
 			});
+			return;
 		}
-		if (typeof bot.startPolling === 'function') {
-			let stopping = false;
-			const stopHandler = () => {
-				stopping = true;
-				try {
-					if (typeof bot.stop === 'function') bot.stop();
-				} catch (e) {}
-			};
-			process.once('SIGTERM', stopHandler);
-			process.once('SIGINT', stopHandler);
-			const runPollingWithRetry = async () => {
-				while (!stopping) {
-					try {
-						console.log('[Telegram Bot] Starting polling loop...');
-						await bot.startPolling();
-						if (stopping) break;
-						console.warn('[Telegram Bot] Polling loop ended unexpectedly. Restarting in 3s...');
-						await new Promise((r) => setTimeout(r, 3000));
-					} catch (err) {
-						if (stopping) break;
-						const msg = String(err?.message || err || '');
-						const isConflict = /409|conflict/i.test(msg);
-						const waitMs = isConflict ? 8000 : 5000;
-						console.error(`[Telegram Bot] Polling error (${isConflict ? '409 Conflict — retrying after old instance stops' : 'retrying'}):`, msg);
-						await new Promise((r) => setTimeout(r, waitMs));
-					}
-				}
-			};
-			runPollingWithRetry();
-		}
-		console.log('[Telegram Bot] Bot is online and listening for messages!');
-		return bot;
-	} catch (err) {
-		console.error('[Telegram Bot] Failed to initialize bot:', err.message);
-		return null;
+		rawContent = extracted.map((f) => f.content).join('\n');
+	} else {
+		rawContent = fileBuf.toString('utf8');
 	}
+} else {
+	rawContent = text;
+}
+await processBulkLogin(chatId, uid, rawContent);
+}
+catch (err) {
+	console.error('[Telegram Bot Bulk Login Error]:', err.message);
+	await tgApi('sendMessage', {
+		chat_id: chatId,
+		text: '❌ Bulk login error: ' + err.message
+	}).catch(() => {});
+}
+})();
+return;
+}
+const admPending = isAdminUser(uid) ? adminPending.get(uid) : null;
+if (admPending && admPending.action === 'await_broadcast' && msg.message_id) {
+	adminPending.delete(uid);
+	const broadcastMsgId = msg.message_id;
+	(async () => {
+		try {
+			const ids = await WalletRepo.getAllUserIds();
+			await tgApi('sendMessage', {
+				chat_id: chatId,
+				text: `⏳ Broadcasting in background to *${ids.length}* users... (Bot fast rahega!)`,
+				parse_mode: 'Markdown'
+			});
+			let sent = 0;
+			let failed = 0;
+			const BATCH_SIZE = 15;
+			for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+				const batch = ids.slice(i, i + BATCH_SIZE);
+				await Promise.all(batch.map(async (targetId) => {
+					try {
+						await tgApi('copyMessage', {
+							chat_id: targetId,
+							from_chat_id: chatId,
+							message_id: broadcastMsgId,
+						});
+						sent++;
+					} catch (e) {
+						const retryAfter = e?.response?.data?.parameters?.retry_after;
+						if (retryAfter) {
+							await new Promise((r) => setTimeout(r, (Number(retryAfter) + 1) * 1000));
+							try {
+								await tgApi('copyMessage', {
+									chat_id: targetId,
+									from_chat_id: chatId,
+									message_id: broadcastMsgId,
+								});
+								sent++;
+								return;
+							} catch (e2) {}
+						}
+						failed++;
+					}
+				}));
+				if (i + BATCH_SIZE < ids.length) {
+					await new Promise((r) => setTimeout(r, 550));
+				}
+			}
+			await tgApi('sendMessage', {
+				chat_id: chatId,
+				text: `✅ *BROADCAST COMPLETE!*\n\n• *Total Users:* ${ids.length}\n• *Sent:* ${sent}\n• *Failed / Blocked:* ${failed}`,
+				parse_mode: 'Markdown',
+				reply_markup: {
+					inline_keyboard: [
+						[{
+							text: '🔙 Admin Panel',
+							callback_data: 'adm_home',
+							style: 'primary'
+						}]
+					]
+				}
+			});
+		} catch (err) {
+			console.error('[Telegram Bot Broadcast Error]:', err.message);
+			await tgApi('sendMessage', {
+				chat_id: chatId,
+				text: '❌ Broadcast failed: ' + err.message
+			}).catch(() => {});
+		}
+	})();
+	return;
+}
+if (!text) return;
+const wPending = walletPending.get(uid);
+if (wPending && wPending.step === 'await_amount') {
+	try {
+		const cfg = await SettingsRepo.get();
+		const minDeposit = Number(cfg?.minDeposit ?? 15);
+		const amt = Math.round(Number(text));
+		if (!amt || isNaN(amt) || amt < minDeposit) {
+			await tgApi('sendMessage', {
+				chat_id: chatId,
+				text: `❌ Minimum deposit is ₹${minDeposit}. Please send a valid amount (e.g. ${minDeposit}).`,
+			});
+			return;
+		}
+		walletPending.delete(uid);
+		const depId = 'DEP' + Date.now() + Math.random().toString(16).slice(2, 8).toUpperCase();
+		const {
+			upiUri,
+			qrUrl
+		} = BharatPeService.buildUpiPayment(amt, depId);
+		if (!upiUri || !qrUrl) {
+			await tgApi('sendMessage', {
+				chat_id: chatId,
+				text: '❌ BharatPe UPI ID is not configured on server.'
+			});
+			return;
+		}
+		botDeposits.set(depId, {
+			uid,
+			chatId,
+			amount: amt,
+			createdAt: Date.now()
+		});
+		await tgApi('sendPhoto', {
+			chat_id: chatId,
+			photo: qrUrl,
+			caption: `<b>PAY ₹${amt}</b>\n<code>${depId}</code>\nPAY WITH ANY UPI APP, THEN TAP CHECK PAYMENT.`,
+			parse_mode: 'HTML',
+			reply_markup: {
+				inline_keyboard: [
+					[{
+						text: '✅ CHECK PAYMENT',
+						callback_data: `dep_chk_${depId}`,
+						style: 'success'
+					}, {
+						text: '❌ CANCEL',
+						callback_data: `dep_can_${depId}`,
+						style: 'danger'
+					}, ],
+				],
+			},
+		});
+	} catch (err) {
+		console.error('[Telegram Bot Deposit Error]:', err.message);
+		await tgApi('sendMessage', {
+			chat_id: chatId,
+			text: '❌ Failed to generate deposit QR. Please try again.'
+		}).catch(() => {});
+	}
+	return;
+}
+if (!isAdminUser(uid)) return;
+const pending = adminPending.get(uid);
+if (!pending) return;
+try {
+	if (pending.action === 'await_channel') {
+		const parts = text.split(/\s+/);
+		let ch = parts[0];
+		let url = parts[1] || '';
+		if (ch.startsWith('https://t.me/') && !ch.includes('+')) {
+			const uname = ch.replace('https://t.me/', '').split('/')[0];
+			url = ch;
+			ch = `@${uname}`;
+		} else if (ch.startsWith('@') && !url) {
+			url = `https://t.me/${ch.slice(1)}`;
+		}
+		await SettingsRepo.update({
+			forceJoinChannel: ch,
+			forceJoinUrl: url,
+			forceJoinEnabled: true
+		});
+		adminPending.delete(uid);
+		await renderChannelSetup(uid, null);
+	} else if (pending.action === 'await_user_search') {
+		const targetUid = text.replace(/[^a-zA-Z0-9_-]/g, '');
+		if (!targetUid) {
+			await tgApi('sendMessage', {
+				chat_id: uid,
+				text: '❌ Invalid User ID. Please send a valid Telegram User ID.'
+			});
+			return;
+		}
+		adminPending.delete(uid);
+		await renderUserDetail(uid, null, targetUid);
+	} else if (pending.action === 'await_utr_search') {
+		const cleanUtr = text.replace(/\s+/g, '').replace(/[^a-zA-Z0-9_-]/g, '');
+		if (!cleanUtr || cleanUtr.length < 4) {
+			await tgApi('sendMessage', {
+				chat_id: uid,
+				text: '❌ Invalid UTR. Please send a valid UTR / RRN number (min 4 characters).'
+			});
+			return;
+		}
+		adminPending.delete(uid);
+		await renderUtrDetail(uid, null, cleanUtr);
+	} else if (pending.action === 'await_wallet_uid') {
+		const targetUid = text.replace(/[^a-zA-Z0-9_-]/g, '');
+		if (!targetUid) {
+			await tgApi('sendMessage', {
+				chat_id: uid,
+				text: '❌ Invalid User ID. Please send a valid Telegram User ID.'
+			});
+			return;
+		}
+		await renderWalletAmountPicker(uid, null, pending.mode, targetUid);
+	} else if (pending.action === 'await_wallet_amount') {
+		await executeWalletAdjust(uid, null, pending.mode, pending.targetUid, text);
+	} else if (pending.action === 'await_mass_credit_amt') {
+		const amt = Math.abs(Number(text));
+		if (!amt || isNaN(amt) || amt <= 0) {
+			await tgApi('sendMessage', {
+				chat_id: uid,
+				text: '❌ Invalid amount. Positive number enter karein (e.g. `20`).'
+			});
+			return;
+		}
+		await renderMassCreditConfirm(uid, null, amt);
+	} else if (pending.action === 'await_bulk_default') {
+		const limNum = Math.round(Number(text));
+		if (!limNum || isNaN(limNum) || limNum < 1) {
+			await tgApi('sendMessage', {
+				chat_id: uid,
+				text: '❌ Valid positive number bhejein (e.g. `5`, `10`, `20`).',
+				parse_mode: 'Markdown'
+			});
+			return;
+		}
+		await SettingsRepo.update({
+			defaultBulkLimit: limNum
+		});
+		adminPending.delete(uid);
+		await renderBulkLimitsHome(uid, null);
+	} else if (pending.action === 'await_bulk_uid') {
+		const targetUid = text.replace(/[^a-zA-Z0-9_-]/g, '');
+		if (!targetUid) {
+			await tgApi('sendMessage', {
+				chat_id: uid,
+				text: '❌ Invalid User ID. Please send a valid Telegram User ID.'
+			});
+			return;
+		}
+		await renderBulkGrantPicker(uid, null, targetUid);
+	} else if (pending.action === 'await_bulk_plan') {
+		const parts = text.trim().split(/\s+/);
+		if (parts.length < 2 || isNaN(Number(parts[0])) || isNaN(Number(parts[1]))) {
+			await tgApi('sendMessage', {
+				chat_id: uid,
+				text: '❌ Format: `<days> <maxJson>` (e.g. `1 50` = 1 day, 50 JSON)',
+				parse_mode: 'Markdown'
+			});
+			return;
+		}
+		await executeBulkGrant(uid, null, pending.targetUid, Number(parts[0]), Number(parts[1]));
+	} else if (pending.action === 'await_fees') {
+		const parts = text.split(/\s+/);
+		if (parts.length < 2 || isNaN(Number(parts[0])) || isNaN(Number(parts[1]))) {
+			await tgApi('sendMessage', {
+				chat_id: uid,
+				text: '❌ Format: `<orderFee> <minDeposit>` (e.g. `3 15`)',
+				parse_mode: 'Markdown'
+			});
+			return;
+		}
+		await SettingsRepo.update({
+			orderFee: Number(parts[0]),
+			minDeposit: Number(parts[1])
+		});
+		adminPending.delete(uid);
+		await renderAdminHome(uid, null);
+	} else if (pending.action === 'await_add_admin') {
+		const targetUid = text.replace(/[^0-9]/g, '').trim();
+		if (!targetUid || targetUid.length < 5) {
+			await tgApi('sendMessage', {
+				chat_id: uid,
+				text: '❌ Valid numeric Telegram User ID bhejein (e.g. `1649428638`).',
+				parse_mode: 'Markdown',
+			});
+			return;
+		}
+		const addRes = await SettingsRepo.addAdmin(targetUid);
+		adminPending.delete(uid);
+		if (addRes.success) {
+			await tgApi('sendMessage', {
+				chat_id: targetUid,
+				text: '👑 *Congratulations!* Aapko *Toing Pro* bot ka Admin bana diya gaya hai.\n\n/start ya /admin bhej kar Admin Panel open karein.',
+				parse_mode: 'Markdown',
+			}).catch(() => {});
+		}
+		await renderAdminsPanel(uid, null);
+	} else if (pending.action === 'await_stats_date') {
+		const parsed = parseFlexibleDate(text);
+		if (!parsed || isNaN(new Date(`${parsed}T00:00:00+05:30`).getTime())) {
+			await tgApi('sendMessage', {
+				chat_id: uid,
+				text: `❌ Invalid date. Format \`YYYY-MM-DD\` ya \`DD-MM-YYYY\` me bhejein (e.g. \`${getIstDateStr(0)}\`).`,
+				parse_mode: 'Markdown'
+			});
+			return;
+		}
+		adminPending.delete(uid);
+		await renderWalletAnalytics(uid, null, `date:${parsed}`);
+	} else if (pending.action === 'await_stats_range' || pending.action === 'await_stats_csv_range') {
+		const tokens = text.replace(/\bto\b/gi, ' ').trim().split(/[\s,]+/).filter(Boolean);
+		const s = parseFlexibleDate(tokens[0]);
+		const e = parseFlexibleDate(tokens[1]);
+		if (!s || !e || isNaN(new Date(`${s}T00:00:00+05:30`).getTime()) || isNaN(new Date(`${e}T00:00:00+05:30`).getTime())) {
+			await tgApi('sendMessage', {
+				chat_id: uid,
+				text: `❌ Invalid range. Format: \`${getIstDateStr(-6)} to ${getIstDateStr(0)}\``,
+				parse_mode: 'Markdown'
+			});
+			return;
+		}
+		const [startStr, endStr] = s <= e ? [s, e] : [e, s];
+		const isCsv = pending.action === 'await_stats_csv_range';
+		adminPending.delete(uid);
+		if (isCsv) {
+			await exportStatsCsv(uid, `range:${startStr}:${endStr}`);
+		} else {
+			await renderWalletAnalytics(uid, null, `range:${startStr}:${endStr}`);
+		}
+	}
+} catch (err) {
+	console.error('[Telegram Bot Admin Input Error]:', err.message);
+}
+});
+if (typeof bot.catch === 'function') {
+	bot.catch((err) => {
+		console.error('[Telegram Bot] Update handler error:', err?.message || err);
+	});
+}
+if (typeof bot.startPolling === 'function') {
+	let stopping = false;
+	const stopHandler = () => {
+		stopping = true;
+		try {
+			if (typeof bot.stop === 'function') bot.stop();
+		} catch (e) {}
+	};
+	process.once('SIGTERM', stopHandler);
+	process.once('SIGINT', stopHandler);
+	const runPollingWithRetry = async () => {
+		while (!stopping) {
+			try {
+				console.log('[Telegram Bot] Starting polling loop...');
+				await bot.startPolling();
+				if (stopping) break;
+				console.warn('[Telegram Bot] Polling loop ended unexpectedly. Restarting in 3s...');
+				await new Promise((r) => setTimeout(r, 3000));
+			} catch (err) {
+				if (stopping) break;
+				const msg = String(err?.message || err || '');
+				const isConflict = /409|conflict/i.test(msg);
+				const waitMs = isConflict ? 8000 : 5000;
+				console.error(`[Telegram Bot] Polling error (${isConflict ? '409 Conflict — retrying after old instance stops' : 'retrying'}):`, msg);
+				await new Promise((r) => setTimeout(r, waitMs));
+			}
+		}
+	};
+	runPollingWithRetry();
+}
+console.log('[Telegram Bot] Bot is online and listening for messages!');
+return bot;
+}
+catch (err) {
+	console.error('[Telegram Bot] Failed to initialize bot:', err.message);
+	return null;
+}
 };
 module.exports = {
 	initBot,

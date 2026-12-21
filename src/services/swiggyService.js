@@ -1073,15 +1073,107 @@ const SwiggyService = {
 				headers: buildDiscHeaders(tid, token, {
 					latitude: String(lat),
 					longitude: String(lng),
+					accept: 'application/json',
 				}),
 				responseType: 'arraybuffer',
 				timeout: 10000,
 			});
 			const str = Buffer.isBuffer(response.data) ? response.data.toString('latin1') : (typeof response.data === 'string' ? response.data : JSON.stringify(response.data));
 			const dishes = [];
-			// 1. Primary High-Fidelity Parser using Swiggy Dish Protobuf Marker
+			// 0. Direct JSON Parser (Swiggy disc menu returns JSON when x-channel is toing-app)
+			try {
+				const utf8Raw = Buffer.isBuffer(response.data) ? response.data.toString('utf8') : (typeof response.data === 'string' ? response.data : JSON.stringify(response.data));
+				const trimmed = utf8Raw.trim();
+				if (trimmed.startsWith('{')) {
+					const jsonMenu = JSON.parse(trimmed);
+					const seenDishIds = new Set();
+					const walkDishes = (node) => {
+						if (!node || typeof node !== 'object') return;
+						if (node['@type'] && String(node['@type']).includes('Dish') && node.info && node.info.id) {
+							const info = node.info;
+							const did = String(info.id);
+							if (!seenDishIds.has(did)) {
+								seenDishIds.add(did);
+								const rawFinal = Number(info.finalPrice || info.price || info.defaultPrice || 0);
+								const rawOrig = Number(info.price || info.defaultPrice || rawFinal || 0);
+								const finalPrice = Math.round(rawFinal / 100) || 99;
+								const parsedOrig = Math.round(rawOrig / 100);
+								const finalOrigPrice = parsedOrig > finalPrice ? parsedOrig : finalPrice;
+								const addonGroups = [];
+								if (Array.isArray(info.variantsV2?.variantGroups)) {
+									for (const vg of info.variantsV2.variantGroups) {
+										const choices = (vg.variations || []).map((v) => ({
+											id: String(v.id || ''),
+											name: String(v.name || '').trim(),
+											price: Math.round(Number(v.price || 0) / 100),
+											inStock: v.inStock !== 0,
+											isVeg: v.isVeg === 1,
+										})).filter((c) => c.id && c.name);
+										if (choices.length > 0) {
+											addonGroups.push({
+												id: String(vg.groupId || ''),
+												name: String(vg.name || 'Options').trim(),
+												isAddon: false,
+												min: choices.length > 1 ? 1 : 0,
+												subText: choices.length > 1 ? 'Required • Select 1' : 'Optional',
+												type: choices.length > 1 ? 'radio' : 'checkbox',
+												choices,
+											});
+										}
+									}
+								}
+								if (Array.isArray(info.addons)) {
+									for (const ag of info.addons) {
+										const choices = (ag.choices || []).map((c) => ({
+											id: String(c.id || ''),
+											name: String(c.name || '').trim(),
+											price: Math.round(Number(c.price || 0) / 100),
+											inStock: c.inStock !== 0,
+											isVeg: c.isVeg === 1,
+										})).filter((c) => c.id && c.name);
+										if (choices.length > 0) {
+											const minAdd = Number(ag.minAddons || 0);
+											addonGroups.push({
+												id: String(ag.groupId || ''),
+												name: String(ag.groupName || 'Addons').trim(),
+												isAddon: true,
+												min: minAdd,
+												max: Number(ag.maxAddons || choices.length),
+												subText: minAdd > 0 ? `Required • Select ${minAdd}` : 'Optional',
+												type: 'checkbox',
+												choices,
+											});
+										}
+									}
+								}
+								const unavailText = String(info.nextAvailableAtMessage || '').trim();
+								dishes.push({
+									id: did,
+									name: String(info.name || '').trim(),
+									category: String(info.category || 'Recommended Dishes').trim() || 'Recommended Dishes',
+									price: finalPrice,
+									originalPrice: finalOrigPrice,
+									isVeg: info.isVeg === 1 || info.itemAttribute?.vegClassifier === 'VEG',
+									inStock: info.inStock !== 0 && !unavailText,
+									nextAvailableText: unavailText,
+									description: String(info.description || '').trim(),
+									imageUrl: info.imageId ? `https://media-assets.swiggy.com/swiggy/image/upload/fl_lossy,f_auto,q_auto,w_300,h_300,c_fit/${info.imageId}` : '',
+									customisable: addonGroups.length > 0,
+									addonGroups,
+								});
+							}
+							return;
+						}
+						for (const k of Object.keys(node)) {
+							walkDishes(node[k]);
+						}
+					};
+					walkDishes(jsonMenu);
+				}
+			} catch (e) {}
+			// 1. Primary High-Fidelity Parser using Swiggy Dish Protobuf Marker (only if JSON parser found 0 dishes)
 			const dishMarker = 'swiggy.presentation.food.v2.Dish';
-			let pos = 0;
+			let pos = dishes.length === 0 ? 0 : str.length;
 			while ((pos = str.indexOf(dishMarker, pos)) !== -1) {
 				const nextDishPos = str.indexOf(dishMarker, pos + dishMarker.length);
 				const fullEndPos = nextDishPos !== -1 ? nextDishPos : Math.min(str.length, pos + 6000);
@@ -1189,6 +1281,9 @@ const SwiggyService = {
 						.replace(/\)\*.*$/, '')
 						.replace(/\s+/g, ' ')
 						.trim();
+					if (/^[a-f0-9_-]{16,}$/i.test(description) || !description.includes(' ')) {
+						description = '';
+					}
 				}
 				// Availability / "Next available at ..." detection across full dish chunk (including addons)
 				const unavailMatch = fullChunk.match(/Next available(?: at)?\s+[^\x00-\x1F\x7F-\xFF]{2,45}|Currently unavailable|Out of stock/i);

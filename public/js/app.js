@@ -1917,7 +1917,7 @@ function renderMenuItems() {
             ${item.description ? `<div class="dish-item-desc">${item.description}</div>` : ''}
           </div>
           <div class="dish-img-action-wrap">
-            ${item.imageUrl ? `<img class="dish-thumb-img" style="${isOutOfStock ? 'filter:grayscale(1);' : ''}" loading="lazy" decoding="async" src="${item.imageUrl}" alt="${item.name}" onerror="if(!this.dataset.retried){this.dataset.retried='1'; this.src=this.src.replace('media-assets.swiggy.com', 'toing-media-assets.swiggy.com');}" />` : '<div class="dish-thumb-empty"></div>'}
+            ${item.imageUrl ? `<img class="dish-thumb-img" style="${isOutOfStock ? 'filter:grayscale(1);' : ''}" loading="lazy" decoding="async" src="${item.imageUrl}" alt="${item.name}" onerror="if(!this.dataset.retried){this.dataset.retried='1'; this.src=this.src.replace('media-assets.swiggy.com', 'toing-media-assets.swiggy.com');}else{this.style.display='none';}" />` : '<div class="dish-thumb-empty"></div>'}
             <div class="dish-btn-overlay">
               ${isOutOfStock ? `
                 <button class="dish-add-pill-btn" disabled style="background:#e2e8f0; color:#64748b; border-color:#cbd5e1; cursor:not-allowed; font-size:11px;">Unavailable</button>
