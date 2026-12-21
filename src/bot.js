@@ -332,11 +332,19 @@ const initBot = (webAppUrl) => {
 		const renderDepositPrompt = async (chatId, uid, messageId = null) => {
 			const cfg = await SettingsRepo.get();
 			const orderFee = Number(cfg?.orderFee ?? 3);
-			const minDeposit = Number(cfg?.minDeposit ?? 15);
+			const minDeposit = Number(cfg?.minDeposit ?? 6);
 			walletPending.set(uid, {
 				step: 'await_amount'
 			});
-			const text = `💰 *DEPOSIT*\n\n` + `*ORDER FEES* : ₹${orderFee} PER ORDER\n` + `*MINIMUM DEPOSIT* : ₹${minDeposit}\n\n` + `SEND THE AMOUNT YOU WANT TO DEPOSIT :`;
+			const text =
+				`💰 *DEPOSIT*\n\n` +
+				`• *ORDER FEES* : ₹${orderFee} PER ORDER\n` +
+				`• *MINIMUM DEPOSIT* : ₹${minDeposit}\n` +
+				`• *MAXIMUM DEPOSIT* : ₹50\n\n` +
+				`⚠️ *IMPORTANT NOTE:*\n` +
+				`• Yeh balance *sirf per-order fee (₹${orderFee})* ke liye hai — food/order payment yahan se nahi hota. Yeh balance *non-refundable* hai, isliye jitna use kar sakein utna hi add karein.\n` +
+				`• This balance is *only for the per-order fee (₹${orderFee})*, not for food payment, and is *non-refundable*. Add only what you can use.\n\n` +
+				`SEND THE AMOUNT YOU WANT TO DEPOSIT (₹${minDeposit} - ₹50) :`;
 			const keyboard = [
 				[{
 					text: '⬅️ BACK',
@@ -1204,24 +1212,24 @@ const initBot = (webAppUrl) => {
 			adminPending.set(String(chatId), {
 				action: 'await_fees'
 			});
-			const text = `⚙️ *ORDER FEE & MIN DEPOSIT*\n\n` + `• *Current Order Fee:* ₹${cfg.orderFee}\n` + `• *Current Min Deposit:* ₹${cfg.minDeposit}\n\n` + `Preset chunein **YA** chat me \`<orderFee> <minDeposit>\` likh kar bhejein (e.g. \`3 15\`):`;
+			const text = `⚙️ *ORDER FEE & MIN DEPOSIT*\n\n` + `• *Current Order Fee:* ₹${cfg.orderFee}\n` + `• *Current Min Deposit:* ₹${cfg.minDeposit}\n\n` + `Preset chunein **YA** chat me \`<orderFee> <minDeposit>\` likh kar bhejein (e.g. \`2 6\`):`;
 			const keyboard = [
 				[{
-					text: 'Free (₹0 / ₹15)',
-					callback_data: 'adm_setfee_0_15',
+					text: 'Free (₹0 / ₹6)',
+					callback_data: 'adm_setfee_0_6',
 					style: 'success'
 				}, {
-					text: '₹3 / ₹15',
-					callback_data: 'adm_setfee_3_15',
+					text: '₹2 / ₹6',
+					callback_data: 'adm_setfee_2_6',
 					style: 'primary'
 				}, ],
 				[{
-					text: '₹5 / ₹20',
-					callback_data: 'adm_setfee_5_20',
+					text: '₹3 / ₹6',
+					callback_data: 'adm_setfee_3_6',
 					style: 'primary'
 				}, {
-					text: '₹10 / ₹30',
-					callback_data: 'adm_setfee_10_30',
+					text: '₹5 / ₹20',
+					callback_data: 'adm_setfee_5_20',
 					style: 'primary'
 				}, ],
 				[{
@@ -2379,12 +2387,20 @@ const wPending = walletPending.get(uid);
 if (wPending && wPending.step === 'await_amount') {
 	try {
 		const cfg = await SettingsRepo.get();
-		const minDeposit = Number(cfg?.minDeposit ?? 15);
+		const minDeposit = Number(cfg?.minDeposit ?? 6);
+		const maxDeposit = 50;
 		const amt = Math.round(Number(text));
 		if (!amt || isNaN(amt) || amt < minDeposit) {
 			await tgApi('sendMessage', {
 				chat_id: chatId,
-				text: `❌ Minimum deposit is ₹${minDeposit}. Please send a valid amount (e.g. ${minDeposit}).`,
+				text: `❌ Minimum deposit is ₹${minDeposit}. Please send an amount between ₹${minDeposit} and ₹${maxDeposit}.`,
+			});
+			return;
+		}
+		if (amt > maxDeposit) {
+			await tgApi('sendMessage', {
+				chat_id: chatId,
+				text: `❌ Maximum deposit is ₹${maxDeposit}. Please send an amount between ₹${minDeposit} and ₹${maxDeposit}.`,
 			});
 			return;
 		}

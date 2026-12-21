@@ -3169,7 +3169,7 @@ function openPaymentFlowModal(info) {
         <div style="background:#fff; padding:8px; border-radius:12px; display:inline-block; border:1px solid var(--border-color);">
           <img src="${qrImgUrl}" alt="Swiggy UPI QR" style="width:175px; height:175px; display:block;" />
         </div>
-        <div style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">Scan QR with GPay / PhonePe / Paytm</div>
+        <div style="margin-top:6px; display:inline-block; background:rgba(16,185,129,0.12); color:#047857; padding:5px 10px; border-radius:8px; font-size:12px; font-weight:700;">✅ You can pay by any UPI apps (GPay, PhonePe, Paytm, Navi, BHIM)</div>
       </div>
     ` : ''}
     ${upiUri ? `
