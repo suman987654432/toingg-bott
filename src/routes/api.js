@@ -12,6 +12,7 @@ const {
 	isAdminUser
 } = require('../models/Settings');
 const SwiggyService = require('../services/swiggyService');
+const { extractTextFilesFromZip, parseSessionEntries } = require('../utils/zipHelper');
 router.use((req, res, next) => SwiggyService.runWithSession({}, next));
 const BharatPeService = require('../services/bharatpeService');
 const pendingRecharges = new Map();
@@ -528,6 +529,78 @@ router.post('/accounts/import-json', async (req, res) => {
 		res.status(500).json({
 			success: false,
 			error: err.message
+		});
+	}
+});
+// Import accounts from .zip (or multi-account .json/.txt)
+router.post('/accounts/import-zip', async (req, res) => {
+	try {
+		const { zipBase64, rawText } = req.body || {};
+		let combinedText = '';
+		if (zipBase64) {
+			const cleanB64 = String(zipBase64).replace(/^data:[^;]+;base64,/, '').trim();
+			const buf = Buffer.from(cleanB64, 'base64');
+			const files = extractTextFilesFromZip(buf);
+			if (files.length === 0) {
+				return res.status(400).json({
+					success: false,
+					error: 'No .json or .txt files found inside ZIP',
+				});
+			}
+			combinedText = files.map((f) => f.content).join('\n');
+		} else if (rawText) {
+			combinedText = String(rawText);
+		} else {
+			return res.status(400).json({
+				success: false,
+				error: 'ZIP or JSON data is required',
+			});
+		}
+
+		const entries = parseSessionEntries(combinedText).filter((p) => p && (p.tid || p.TID || p.token || p.TOKEN));
+		if (entries.length === 0) {
+			return res.status(400).json({
+				success: false,
+				error: 'No valid account JSON entries found in file',
+			});
+		}
+
+		const tgUid = getTgUserId(req);
+		const existingActive = await AccountRepo.getActive(tgUid);
+		let setFirstActive = !existingActive;
+		let importedCount = 0;
+
+		for (const parsed of entries) {
+			const rawPhone = parsed.phone || parsed.mobile || parsed.userPhone || `imported_${Date.now()}_${importedCount}`;
+			const phone = String(rawPhone).replace(/\D/g, '').slice(-10) || String(rawPhone);
+			const tid = String(parsed.tid || parsed.TID || '').trim();
+			const token = String(parsed.token || parsed.TOKEN || '').trim();
+			if (!tid && !token) continue;
+			const makeActive = setFirstActive;
+			if (makeActive) setFirstActive = false;
+			await AccountRepo.saveOrUpdate({
+				telegramUserId: tgUid,
+				phone,
+				tid,
+				token,
+				userId: String(parsed.userId || parsed.user_id || parsed.customerId || extractUserIdFromTid(tid) || ''),
+				userName: parsed.userName || parsed.name || 'Imported User',
+				email: parsed.email || '',
+				isActive: makeActive,
+				rawSession: parsed,
+			});
+			importedCount++;
+		}
+
+		res.json({
+			success: true,
+			importedCount,
+			message: `Imported ${importedCount} account(s) successfully!`,
+		});
+	} catch (err) {
+		res.status(500).json({
+			success: false,
+			error: err.message || 'Failed to import ZIP',
 		});
 	}
 });

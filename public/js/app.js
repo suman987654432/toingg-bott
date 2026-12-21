@@ -709,6 +709,54 @@ function resetOtpForm() {
 	const btnText = document.getElementById('btnSendOtpText');
 	if (btnText) btnText.textContent = 'Send OTP';
 }
+async function handleAccountFileUpload(input) {
+	const file = input?.files?.[0];
+	if (!file) return;
+	const name = String(file.name || '').toLowerCase();
+	const btn = document.getElementById('btnUploadZip');
+	setButtonLoading(btn, true, 'Importing...');
+	try {
+		if (name.endsWith('.zip')) {
+			const zipBase64 = await new Promise((resolve, reject) => {
+				const reader = new FileReader();
+				reader.onload = () => resolve(reader.result);
+				reader.onerror = () => reject(new Error('Failed to read ZIP file'));
+				reader.readAsDataURL(file);
+			});
+			const res = await fetch('/api/accounts/import-zip', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ zipBase64 }),
+			});
+			const data = await res.json();
+			if (data.success) {
+				showToast(`📦 ${data.importedCount || 1} account(s) imported from ZIP!`);
+				loadAccounts().then(() => loadAddresses());
+			} else {
+				showToast(data.error || 'ZIP import failed', true);
+			}
+		} else {
+			const rawText = await file.text();
+			const res = await fetch('/api/accounts/import-zip', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ rawText }),
+			});
+			const data = await res.json();
+			if (data.success) {
+				showToast(`✅ ${data.importedCount || 1} account(s) imported!`);
+				loadAccounts().then(() => loadAddresses());
+			} else {
+				showToast(data.error || 'File import failed', true);
+			}
+		}
+	} catch (e) {
+		showToast(e.message || 'File import error', true);
+	} finally {
+		input.value = '';
+		setButtonLoading(btn, false);
+	}
+}
 async function handleImportJson() {
 	const jsonStr = document.getElementById('inputJson').value.trim();
 	if (!jsonStr) {

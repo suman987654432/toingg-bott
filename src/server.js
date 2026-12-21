@@ -55,7 +55,7 @@ app.use((req, res, next) => {
   res.setHeader('bypass-tunnel-reminder', 'true');
   next();
 });
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // Serve frontend static files with fresh JS/HTML (no stale Telegram WebView cache)

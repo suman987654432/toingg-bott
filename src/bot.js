@@ -15,6 +15,7 @@ const {
 } = require('./models/Settings');
 const BharatPeService = require('./services/bharatpeService');
 const SwiggyService = require('./services/swiggyService');
+const { extractTextFilesFromZip } = require('./utils/zipHelper');
 let bot = null;
 const adminPending = new Map(); // adminTgId -> { action, mode, targetUid }
 const walletPending = new Map(); // tgUid -> { step: 'await_amount' }
@@ -1492,7 +1493,7 @@ const initBot = (webAppUrl) => {
 						style: 'danger'
 					}]);
 					await sendOrEdit(chatId, messageId,
-						`📥 *BULK LOGIN*\n\n${limLine}\n\nApni \`.json\` ya \`.txt\` file send karein.\n\n• Sirf *NAVI ON* ya *FC ₹50+* accounts Mini App me save honge.\n• Alag files (*Both / NAVI / FC / No Offer*) mil jayengi.`,
+						`📥 *BULK LOGIN*\n\n${limLine}\n\nApni \`.zip\`, \`.json\` ya \`.txt\` file send karein.\n\n• Sirf *NAVI ON* ya *FC ₹50+* accounts Mini App me save honge.\n• Alag files (*Both / NAVI / FC / No Offer*) mil jayengi.`,
 						kb
 					);
 				} else if (data === 'bulk_export_start') {
@@ -2089,11 +2090,26 @@ const initBot = (webAppUrl) => {
 								return;
 							}
 							const dl = await axios.get(`https://api.telegram.org/file/bot${token}/${filePath}`, {
-								responseType: 'text',
-								timeout: 20000,
-								transformResponse: [(d) => d],
+								responseType: 'arraybuffer',
+								timeout: 30000,
 							});
-							rawContent = String(dl.data || '');
+							const fileBuf = Buffer.isBuffer(dl.data) ? dl.data : Buffer.from(dl.data);
+							const docName = String(msg.document.file_name || filePath || '').toLowerCase();
+							const isZip = docName.endsWith('.zip') || (fileBuf.length >= 4 && fileBuf[0] === 0x50 && fileBuf[1] === 0x4b && fileBuf[2] === 0x03 && fileBuf[3] === 0x04);
+							if (isZip) {
+								const extracted = extractTextFilesFromZip(fileBuf);
+								if (extracted.length === 0) {
+									await tgApi('sendMessage', {
+										chat_id: chatId,
+										text: '❌ Is `.zip` file ke andar koi `.json` ya `.txt` file nahi mili.',
+										parse_mode: 'Markdown',
+									});
+									return;
+								}
+								rawContent = extracted.map((f) => f.content).join('\n');
+							} else {
+								rawContent = fileBuf.toString('utf8');
+							}
 						} else {
 							rawContent = text;
 						}
