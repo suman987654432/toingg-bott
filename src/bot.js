@@ -31,6 +31,7 @@ const initBot = (webAppUrl) => {
 	try {
 		let currentWebAppUrl = webAppUrl || process.env.WEBAPP_URL || 'http://localhost:5000';
 		const getLiveWebAppUrl = () => process.env.WEBAPP_URL || currentWebAppUrl;
+		SettingsRepo.get().catch(() => {});
 		bot = new BotClass(token);
 		const stripButtonStyles = (markup) => {
 			if (!markup || !Array.isArray(markup.inline_keyboard)) return markup;
@@ -404,6 +405,11 @@ const initBot = (webAppUrl) => {
 					style: 'primary'
 				}, ],
 				[{
+					text: '👮 Manage Admins',
+					callback_data: 'adm_admins',
+					style: 'primary'
+				}, ],
+				[{
 					text: '🔄 Refresh',
 					callback_data: 'adm_home',
 					style: 'primary'
@@ -413,6 +419,40 @@ const initBot = (webAppUrl) => {
 					style: 'danger'
 				}, ],
 			];
+			await sendOrEdit(chatId, messageId, text, keyboard);
+		};
+		const renderAdminsPanel = async (chatId, messageId = null) => {
+			const cfg = await SettingsRepo.get();
+			const envRaw = process.env.ADMIN_TG_IDS || '5239857570';
+			const rootAdmins = envRaw.split(',').map((s) => s.trim()).filter(Boolean);
+			const extraAdmins = (cfg.extraAdminIds || []).filter((id) => !rootAdmins.includes(id));
+
+			const rootLines = rootAdmins.map((id, i) => `${i + 1}. \`${id}\` _(Root .env)_`).join('\n');
+			const extraLines = extraAdmins.length
+				? extraAdmins.map((id, i) => `${i + 1}. \`${id}\``).join('\n')
+				: '_Koi extra admin add nahi hai._';
+
+			const text =
+				`👮 *MANAGE ADMINS*\n\n` +
+				`👑 *Root Admins (.env):*\n${rootLines}\n\n` +
+				`🛡 *Added Admins:*\n${extraLines}\n\n` +
+				`Total Admins: *${rootAdmins.length + extraAdmins.length}*`;
+
+			const keyboard = [
+				[{ text: '➕ Add New Admin', callback_data: 'adm_admin_add', style: 'success' }],
+			];
+			for (let i = 0; i < extraAdmins.length; i += 2) {
+				const row = extraAdmins.slice(i, i + 2).map((id) => ({
+					text: `🗑 Remove ${id}`,
+					callback_data: `adm_admin_rem_${id}`,
+					style: 'danger',
+				}));
+				keyboard.push(row);
+			}
+			keyboard.push([
+				{ text: '🔄 Refresh', callback_data: 'adm_admins', style: 'primary' },
+				{ text: '🔙 Back to Admin', callback_data: 'adm_home', style: 'danger' },
+			]);
 			await sendOrEdit(chatId, messageId, text, keyboard);
 		};
 		const getIstDateStr = (offsetDays = 0) => {
@@ -1692,6 +1732,29 @@ const initBot = (webAppUrl) => {
 							`🗑 Custom Bulk Login access revoked for \`${targetUid}\`. Ab user default limit par hai.`,
 							[[{ text: '🔐 Back to Bulk Limits', callback_data: 'adm_bulk_home', style: 'primary' }]]
 						);
+					} else if (data === 'adm_admins') {
+						adminPending.delete(uid);
+						await renderAdminsPanel(chatId, messageId);
+					} else if (data === 'adm_admin_add') {
+						adminPending.set(uid, { action: 'await_add_admin' });
+						await sendOrEdit(chatId, messageId,
+							`➕ *ADD NEW ADMIN*\n\nJis user ko Admin banana hai uska *Telegram User ID* chat me bhejein (e.g. \`1649428638\`):\n\n_(User ko /start karne par 👑 Admin Panel button mil jayega)_`,
+							[[{ text: '🔙 Cancel', callback_data: 'adm_admins', style: 'danger' }]]
+						);
+					} else if (data.startsWith('adm_admin_rem_')) {
+						const targetUid = data.slice('adm_admin_rem_'.length);
+						const remRes = await SettingsRepo.removeAdmin(targetUid);
+						if (!remRes.success) {
+							if (ctx.answerCallbackQuery) {
+								await ctx.answerCallbackQuery({ text: `❌ ${remRes.error}`, show_alert: true }).catch(() => {});
+							}
+						} else {
+							await tgApi('sendMessage', {
+								chat_id: targetUid,
+								text: 'ℹ️ Aapka Admin access remove kar diya gaya hai.',
+							}).catch(() => {});
+						}
+						await renderAdminsPanel(chatId, messageId);
 					} else if (data.startsWith('adm_blk_p_')) {
 						const rest = data.slice('adm_blk_p_'.length);
 						const m = rest.match(/^(.+)_(\d+)_(\d+)$/);
@@ -2371,6 +2434,26 @@ const initBot = (webAppUrl) => {
 					});
 					adminPending.delete(uid);
 					await renderAdminHome(uid, null);
+				} else if (pending.action === 'await_add_admin') {
+					const targetUid = text.replace(/[^0-9]/g, '').trim();
+					if (!targetUid || targetUid.length < 5) {
+						await tgApi('sendMessage', {
+							chat_id: uid,
+							text: '❌ Valid numeric Telegram User ID bhejein (e.g. `1649428638`).',
+							parse_mode: 'Markdown',
+						});
+						return;
+					}
+					const addRes = await SettingsRepo.addAdmin(targetUid);
+					adminPending.delete(uid);
+					if (addRes.success) {
+						await tgApi('sendMessage', {
+							chat_id: targetUid,
+							text: '👑 *Congratulations!* Aapko *Toing Pro* bot ka Admin bana diya gaya hai.\n\n/start ya /admin bhej kar Admin Panel open karein.',
+							parse_mode: 'Markdown',
+						}).catch(() => {});
+					}
+					await renderAdminsPanel(uid, null);
 				} else if (pending.action === 'await_stats_date') {
 					const parsed = parseFlexibleDate(text);
 					if (!parsed || isNaN(new Date(`${parsed}T00:00:00+05:30`).getTime())) {

@@ -37,6 +37,10 @@ const settingsSchema = new mongoose.Schema(
       default: 20,
       min: 1,
     },
+    extraAdminIds: {
+      type: [String],
+      default: [],
+    },
   },
   { timestamps: true }
 );
@@ -106,16 +110,35 @@ let memSettings = {
   forceJoinChannel: '',
   forceJoinUrl: '',
   defaultBulkLimit: 20,
+  extraAdminIds: [],
 };
 
-const formatSettings = (doc) => ({
-  orderFee: Number(doc?.orderFee ?? 3),
-  minDeposit: Number(doc?.minDeposit ?? 15),
-  forceJoinEnabled: Boolean(doc?.forceJoinEnabled),
-  forceJoinChannel: String(doc?.forceJoinChannel || ''),
-  forceJoinUrl: String(doc?.forceJoinUrl || ''),
-  defaultBulkLimit: Math.max(1, Math.round(Number(doc?.defaultBulkLimit ?? 20))),
-});
+const cachedExtraAdmins = new Set();
+const syncExtraAdminsCache = (list) => {
+  cachedExtraAdmins.clear();
+  if (Array.isArray(list)) {
+    for (const id of list) {
+      const clean = String(id || '').trim();
+      if (clean) cachedExtraAdmins.add(clean);
+    }
+  }
+};
+
+const formatSettings = (doc) => {
+  const extraAdminIds = Array.isArray(doc?.extraAdminIds)
+    ? doc.extraAdminIds.map((s) => String(s || '').trim()).filter(Boolean)
+    : [];
+  syncExtraAdminsCache(extraAdminIds);
+  return {
+    orderFee: Number(doc?.orderFee ?? 3),
+    minDeposit: Number(doc?.minDeposit ?? 15),
+    forceJoinEnabled: Boolean(doc?.forceJoinEnabled),
+    forceJoinChannel: String(doc?.forceJoinChannel || ''),
+    forceJoinUrl: String(doc?.forceJoinUrl || ''),
+    defaultBulkLimit: Math.max(1, Math.round(Number(doc?.defaultBulkLimit ?? 20))),
+    extraAdminIds,
+  };
+};
 
 const SettingsRepo = {
   async get() {
@@ -161,11 +184,57 @@ const SettingsRepo = {
     memSettings = { ...memSettings, ...patch };
     return formatSettings(memSettings);
   },
+
+  async addAdmin(tgUserId) {
+    const uid = String(tgUserId || '').replace(/[^0-9]/g, '').trim();
+    if (!uid) return { success: false, error: 'Valid numeric Telegram User ID required' };
+    if (getEnvAdminIds().includes(uid)) {
+      return { success: true, already: true, uid };
+    }
+    if (mongoose.connection.readyState === 1) {
+      const updated = await SettingsModel.findOneAndUpdate(
+        { key: 'app_config' },
+        { $addToSet: { extraAdminIds: uid } },
+        { returnDocument: 'after', upsert: true }
+      );
+      formatSettings(updated);
+      return { success: true, uid };
+    }
+    if (!memSettings.extraAdminIds.includes(uid)) {
+      memSettings.extraAdminIds.push(uid);
+    }
+    formatSettings(memSettings);
+    return { success: true, uid };
+  },
+
+  async removeAdmin(tgUserId) {
+    const uid = String(tgUserId || '').trim();
+    if (!uid) return { success: false, error: 'Invalid User ID' };
+    if (getEnvAdminIds().includes(uid)) {
+      return { success: false, error: 'Root admin (.env) cannot be removed here' };
+    }
+    if (mongoose.connection.readyState === 1) {
+      const updated = await SettingsModel.findOneAndUpdate(
+        { key: 'app_config' },
+        { $pull: { extraAdminIds: uid } },
+        { returnDocument: 'after', upsert: true }
+      );
+      formatSettings(updated);
+      return { success: true, uid };
+    }
+    memSettings.extraAdminIds = memSettings.extraAdminIds.filter((x) => x !== uid);
+    formatSettings(memSettings);
+    return { success: true, uid };
+  },
+};
+
+const getEnvAdminIds = () => {
+  const raw = process.env.ADMIN_TG_IDS || '5239857570';
+  return raw.split(',').map((s) => s.trim()).filter(Boolean);
 };
 
 const getAdminIds = () => {
-  const raw = process.env.ADMIN_TG_IDS || '5239857570';
-  return raw.split(',').map((s) => s.trim()).filter(Boolean);
+  return Array.from(new Set([...getEnvAdminIds(), ...Array.from(cachedExtraAdmins)]));
 };
 
 const isAdminUser = (tgUserId) => {
