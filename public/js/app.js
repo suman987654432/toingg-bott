@@ -3169,7 +3169,7 @@ function openPaymentFlowModal(info) {
         <div style="background:#fff; padding:8px; border-radius:12px; display:inline-block; border:1px solid var(--border-color);">
           <img src="${qrImgUrl}" alt="Swiggy UPI QR" style="width:175px; height:175px; display:block;" />
         </div>
-        <div style="margin-top:6px; display:inline-block; background:rgba(16,185,129,0.12); color:#047857; padding:5px 10px; border-radius:8px; font-size:12px; font-weight:700;">✅ You can pay by any UPI apps (GPay, PhonePe, Paytm, Navi, BHIM)</div>
+        <div style="margin-top:6px; display:inline-block; background:rgba(16,185,129,0.12); color:#047857; padding:6px 10px; border-radius:8px; font-size:12px; font-weight:700; line-height:1.45;">✅ Pay using Paytm, PhonePe, Navi, BHIM or other UPI apps<br><span style="color:#dc2626;">⚠️ Google Pay (GPay) se payment nahi hoti hai — use other UPI apps</span></div>
       </div>
     ` : ''}
     ${upiUri ? `

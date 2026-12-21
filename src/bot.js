@@ -2429,7 +2429,7 @@ if (wPending && wPending.step === 'await_amount') {
 		await tgApi('sendPhoto', {
 			chat_id: chatId,
 			photo: qrUrl,
-			caption: `<b>PAY ₹${amt}</b>\n<code>${depId}</code>\nPAY WITH ANY UPI APP, THEN TAP CHECK PAYMENT.`,
+			caption: `<b>PAY ₹${amt}</b>\n<code>${depId}</code>\nPay using <b>Paytm / PhonePe / other UPI apps</b>, then tap <b>CHECK PAYMENT</b>.\n⚠️ <i>Google Pay (GPay) se payment nahi hoti hai — use other UPI apps.</i>`,
 			parse_mode: 'HTML',
 			reply_markup: {
 				inline_keyboard: [
