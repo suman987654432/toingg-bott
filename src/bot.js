@@ -92,21 +92,16 @@ const initBot = (webAppUrl) => {
 				reply_markup,
 			});
 		};
-		const syncMenuButton = async (url) => {
+		const syncMenuButton = async () => {
 			try {
 				await tgApi('setChatMenuButton', {
 					menu_button: {
-						type: 'web_app',
-						text: '🚀 Toing Pro',
-						web_app: {
-							url
-						},
+						type: 'default',
 					},
 				});
-				console.log('[Telegram Bot] Telegram Menu button successfully updated to:', url);
 			} catch (e) {}
 		};
-		syncMenuButton(currentWebAppUrl);
+		syncMenuButton();
 		const resolveChannelUrl = (cfg) => {
 			if (cfg.forceJoinUrl) return cfg.forceJoinUrl;
 			const ch = String(cfg.forceJoinChannel || '').trim();

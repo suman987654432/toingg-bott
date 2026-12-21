@@ -40,21 +40,15 @@ setTimeout(() => {
         fs.writeFileSync('.env', envContent);
       } catch (e) {}
 
-      // Update Telegram Bot Menu Button
+      // Reset Telegram Bot Menu Button to default (no side WebApp button)
       const token = process.env.TELEGRAM_BOT_TOKEN;
       if (token) {
         try {
           await axios.post(`https://api.telegram.org/bot${token}/setChatMenuButton`, {
-            menu_button: {
-              type: 'web_app',
-              text: '🚀 Toing Pro',
-              web_app: { url: tunnelUrl }
-            }
+            menu_button: { type: 'default' }
           });
-          console.log('📱 Telegram Bot Menu Button Updated to:', tunnelUrl);
-          console.log('👉 Open your bot on Telegram and tap "🚀 Toing Pro"!');
         } catch (err) {
-          console.error('Failed to update bot menu button:', err.message);
+          console.error('Failed to reset bot menu button:', err.message);
         }
       }
     }
