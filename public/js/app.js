@@ -4,6 +4,7 @@ if (window.Telegram && window.Telegram.WebApp) {
 	tg.ready();
 	tg.expand();
 }
+
 function escapeHtml(str) {
 	return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
@@ -347,9 +348,12 @@ function exportSelectedAccounts() {
 		showToast('Select at least 1 account to export', true);
 		return;
 	}
-	const payload = JSON.stringify(selected.map(buildExportEntry), null, 2);
+	const exportData = selected.length === 1 ? buildExportEntry(selected[0]) : selected.map(buildExportEntry);
+	const payload = JSON.stringify(exportData, null, 2);
 	try {
-		const blob = new Blob([payload], { type: 'application/json' });
+		const blob = new Blob([payload], {
+			type: 'application/json'
+		});
 		const url = URL.createObjectURL(blob);
 		const a = document.createElement('a');
 		a.href = url;
@@ -364,15 +368,19 @@ function exportSelectedAccounts() {
 	}
 	showToast(`Exported ${selected.length} account(s)!`);
 }
-
 async function bulkSetAccountStatus(isUsed) {
 	const ids = Array.from(selectedAccountIds);
 	if (ids.length === 0) return;
 	try {
 		const res = await fetch('/api/accounts/bulk-status', {
 			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ ids, isUsed }),
+			headers: {
+				'Content-Type': 'application/json'
+			},
+			body: JSON.stringify({
+				ids,
+				isUsed
+			}),
 		});
 		const data = await res.json();
 		if (data.success) {
@@ -385,7 +393,6 @@ async function bulkSetAccountStatus(isUsed) {
 		showToast('Failed to update accounts', true);
 	}
 }
-
 async function bulkDeleteAccountAddresses() {
 	const ids = Array.from(selectedAccountIds);
 	if (ids.length === 0) return;
@@ -393,8 +400,12 @@ async function bulkDeleteAccountAddresses() {
 	try {
 		const res = await fetch('/api/accounts/bulk-delete-addresses', {
 			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ ids }),
+			headers: {
+				'Content-Type': 'application/json'
+			},
+			body: JSON.stringify({
+				ids
+			}),
 		});
 		const data = await res.json();
 		if (data.success) {
@@ -408,7 +419,6 @@ async function bulkDeleteAccountAddresses() {
 		showToast('Failed to delete addresses', true);
 	}
 }
-
 async function bulkDeleteSelectedAccounts() {
 	const ids = Array.from(selectedAccountIds);
 	if (ids.length === 0) return;
@@ -416,8 +426,12 @@ async function bulkDeleteSelectedAccounts() {
 	try {
 		const res = await fetch('/api/accounts/bulk-delete', {
 			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ ids }),
+			headers: {
+				'Content-Type': 'application/json'
+			},
+			body: JSON.stringify({
+				ids
+			}),
 		});
 		const data = await res.json();
 		if (data.success) {
@@ -432,7 +446,6 @@ async function bulkDeleteSelectedAccounts() {
 		showToast('Failed to delete accounts', true);
 	}
 }
-
 async function handleClearAllAccounts() {
 	if (!(await tgConfirm('Are you sure you want to delete ALL accounts?'))) return;
 	try {
@@ -496,7 +509,6 @@ function renderAccountsBulkBar() {
 	const freshCount = all.filter((a) => !a.isUsed).length;
 	const usedCount = all.filter((a) => a.isUsed === true).length;
 	const selCount = selectedAccountIds.size;
-
 	bar.classList.remove('hidden');
 	bar.innerHTML = `
 		<div class="bulk-select-row">
@@ -725,8 +737,12 @@ async function handleAccountFileUpload(input) {
 			});
 			const res = await fetch('/api/accounts/import-zip', {
 				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ zipBase64 }),
+				headers: {
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					zipBase64
+				}),
 			});
 			const data = await res.json();
 			if (data.success) {
@@ -739,8 +755,12 @@ async function handleAccountFileUpload(input) {
 			const rawText = await file.text();
 			const res = await fetch('/api/accounts/import-zip', {
 				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ rawText }),
+				headers: {
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					rawText
+				}),
 			});
 			const data = await res.json();
 			if (data.success) {
@@ -873,7 +893,6 @@ function toggleAccountDropdown(ev) {
 	renderAccountDropdown();
 	menu.classList.remove('hidden');
 }
-
 document.addEventListener('click', (e) => {
 	const menu = document.getElementById('accountDropdownMenu');
 	const pill = document.getElementById('activeAccountPill');
@@ -1546,11 +1565,13 @@ if (inputSearchQuery) {
 function normalizeBrandName(name) {
 	return String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 }
+
 function getOutletCacheKey(rest) {
 	const lat = Number(state.selectedAddress?.lat || 25.6074).toFixed(4);
 	const lng = Number(state.selectedAddress?.lng || 85.1587).toFixed(4);
 	return `${normalizeBrandName(rest?.name)}:${lat},${lng}`;
 }
+
 function filterMatchingOutlets(list, rest) {
 	const target = normalizeBrandName(rest?.name);
 	const map = new Map();
@@ -1560,11 +1581,15 @@ function filterMatchingOutlets(list, rest) {
 		const rn = normalizeBrandName(r.name);
 		if (!target || !rn || rn === target || rn.includes(target) || target.includes(rn)) {
 			const existing = map.get(String(r.id));
-			map.set(String(r.id), existing ? { ...existing, ...r } : r);
+			map.set(String(r.id), existing ? {
+				...existing,
+				...r
+			} : r);
 		}
 	}
 	return Array.from(map.values());
 }
+
 function updateOutletBadgeCount(rest, outlets = null) {
 	const badgeEl = document.getElementById('menuOutletBadge');
 	if (!badgeEl) return;
@@ -1583,8 +1608,15 @@ async function fetchRestaurantOutlets(rest) {
 	if (!q) return filterMatchingOutlets(state.lastRestaurants, rest);
 	const res = await fetch('/api/search', {
 		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ query: q, lat, lng, city }),
+		headers: {
+			'Content-Type': 'application/json'
+		},
+		body: JSON.stringify({
+			query: q,
+			lat,
+			lng,
+			city
+		}),
 	});
 	if (!res.ok) throw new Error(`HTTP ${res.status}`);
 	const data = await res.json();
@@ -1648,6 +1680,7 @@ async function openOutletPicker() {
 		listEl.innerHTML = '<div style="padding:14px; text-align:center; color:#ef4444; font-size:13px;">Failed to load outlets.</div>';
 	}
 }
+
 function switchOutlet(id) {
 	closeModal('modalOutletPicker');
 	const rest = state.selectedRestaurant;
@@ -1663,6 +1696,7 @@ function switchOutlet(id) {
 	}
 	selectRestaurant(id);
 }
+
 function selectRestaurant(id, encName, encArea, isOpen = true) {
 	const rest = (state.lastRestaurants || []).find((r) => String(r.id) === String(id)) || {
 		id,
@@ -1803,8 +1837,8 @@ function toggleCategoryAccordion(catId) {
 		}
 	}
 }
-
 let _menuRenderToken = 0;
+
 function renderMenuItems() {
 	const menuContainer = document.getElementById('menuItemsList');
 	if (!menuContainer || !state.currentMenu || !state.currentMenu.items) return;
@@ -1866,10 +1900,19 @@ function renderMenuItems() {
             </div>
             <div class="dish-item-name">${item.name}</div>
             <div class="dish-price-row">
-              <span class="dish-price">₹${item.price}</span>
-              ${item.originalPrice && item.originalPrice > item.price ? `<span class="dish-orig-price">₹${item.originalPrice}</span>` : ''}
-              ${discountPct > 0 ? `<span class="dish-discount-pct">${discountPct}% OFF</span>` : ''}
+              ${item.originalPrice && item.originalPrice > item.price ? `
+                <span class="dish-orig-price">₹${item.originalPrice}</span>
+                <span class="dish-price-pill">₹${item.price}</span>
+              ` : `
+                <span class="dish-price">₹${item.price}</span>
+              `}
             </div>
+            ${discountPct > 0 ? `
+              <div class="dish-our-bot-badge">
+                <span>👀</span>
+                <span>Our app: ${discountPct}% lower</span>
+              </div>
+            ` : ''}
             ${isOutOfStock ? `<div style="margin-top:4px; display:inline-block; font-size:11px; font-weight:700; color:#be185d; background:#fdf2f8; padding:2px 8px; border-radius:6px;">${escapeHtml(item.nextAvailableText || 'Currently unavailable')}</div>` : ''}
             ${item.description ? `<div class="dish-item-desc">${item.description}</div>` : ''}
           </div>
@@ -2030,7 +2073,6 @@ function updateCustomiseTotal() {
 	if (footerTotal) footerTotal.textContent = `₹${rounded}`;
 	if (btnPrice) btnPrice.textContent = `₹${rounded}`;
 }
-
 async function confirmCustomiseAddToCart() {
 	if (!currentCustomisingDish || !state.currentMenu) return;
 	const rest = state.currentMenu.restaurant;
@@ -2099,7 +2141,6 @@ async function confirmCustomiseAddToCart() {
 	updateFloatingCartBar();
 	updateCartView();
 }
-
 async function handleAddToCart(itemId) {
 	if (!state.currentMenu) return;
 	const item = state.currentMenu.items.find((i) => String(i.id) === String(itemId));
@@ -2188,7 +2229,6 @@ function updateFloatingCartBar() {
 		bar.classList.add('hidden');
 	}
 }
-
 async function clearCart() {
 	if (!(await tgConfirm('Clear all items from your cart?'))) return;
 	state.cart.items = {};
@@ -3029,7 +3069,6 @@ function clearCartAfterOrder() {
 	updateFloatingCartBar();
 	updateCartView();
 }
-
 let paymentPollCleanup = null;
 let paymentCheckInFlight = false;
 let paymentPollToken = 0;
@@ -3156,7 +3195,6 @@ function openPaymentFlowModal(info) {
 	const pollStartedAt = Date.now();
 	let attempts = 0;
 	let lastResumeCheckAt = 0;
-
 	const onResumeCheck = () => {
 		if (document.visibilityState === 'hidden') return;
 		if (modal.classList.contains('hidden')) {
@@ -3174,7 +3212,6 @@ function openPaymentFlowModal(info) {
 		document.removeEventListener('visibilitychange', onResumeCheck);
 		window.removeEventListener('focus', onResumeCheck);
 	};
-
 	paymentPollTimer = setInterval(async () => {
 		if (modal.classList.contains('hidden') || myToken !== paymentPollToken) {
 			stopPaymentPolling();
@@ -3189,7 +3226,6 @@ function openPaymentFlowModal(info) {
 		await checkAndConfirmPayment(orderId, paasId, paymentCode, true, myToken);
 	}, 3000);
 }
-
 async function finalizeConfirmedPayment(orderId, cfData) {
 	stopPaymentPolling();
 	showToast(cfData?.success ? `🎉 Order #${orderId} Confirmed!` : `Order #${orderId} placed!`);
@@ -3199,7 +3235,6 @@ async function finalizeConfirmedPayment(orderId, cfData) {
 	fetchOrders();
 	openOrderDetails(orderId);
 }
-
 async function checkAndConfirmPayment(orderId, paasId, paymentCode = 'UPIIntent', isAuto = false, pollToken = paymentPollToken) {
 	if (isAuto && (paymentCheckInFlight || pollToken !== paymentPollToken)) return;
 	const statusBox = document.getElementById('vpaLiveStatusBox');
@@ -3246,9 +3281,7 @@ async function checkAndConfirmPayment(orderId, paasId, paymentCode = 'UPIIntent'
 					await finalizeConfirmedPayment(orderId, cfData);
 					return;
 				}
-				const pendingMsg = typeof cfData.error === 'string' && cfData.error.trim()
-					? cfData.error.trim()
-					: 'Payment still pending. Please approve in UPI app.';
+				const pendingMsg = typeof cfData.error === 'string' && cfData.error.trim() ? cfData.error.trim() : 'Payment still pending. Please approve in UPI app.';
 				setVpaStatusMessage(`⏳ ${pendingMsg}`, '#d97706');
 				showToast(pendingMsg, true);
 			}
@@ -3268,9 +3301,7 @@ async function checkAndConfirmPayment(orderId, paasId, paymentCode = 'UPIIntent'
 				await finalizeConfirmedPayment(orderId, cfData);
 				return;
 			}
-			const errMsg = typeof cfData.error === 'string' && cfData.error.trim()
-				? cfData.error.trim()
-				: 'Payment not confirmed yet';
+			const errMsg = typeof cfData.error === 'string' && cfData.error.trim() ? cfData.error.trim() : 'Payment not confirmed yet';
 			setVpaStatusMessage(`⏳ ${errMsg}`, '#d97706');
 			showToast(errMsg, true);
 		}
