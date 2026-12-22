@@ -97,6 +97,60 @@ const state = {
 	},
 	currentMenu: null,
 };
+function getCartStorageKey() {
+	return `toing_saved_cart_${getTelegramUserId()}`;
+}
+function saveCartToStorage() {
+	try {
+		const items = state.cart?.items || {};
+		if (Object.keys(items).length === 0) {
+			localStorage.removeItem(getCartStorageKey());
+			return;
+		}
+		const payload = {
+			restaurantId: state.cart.restaurantId,
+			restaurantName: state.cart.restaurantName,
+			restaurantArea: state.cart.restaurantArea,
+			restaurantSla: state.cart.restaurantSla,
+			restaurantDistance: state.cart.restaurantDistance,
+			restaurantImage: state.cart.restaurantImage,
+			items,
+			cookingRequest: state.cart.cookingRequest || '',
+			couponCode: state.cart.couponCode || '',
+			discount: Number(state.cart.discount || 0),
+			fcClaimed: Boolean(state.cart.fcClaimed),
+			fcManuallyToggled: Boolean(state.cart.fcManuallyToggled),
+			paymentMethod: state.cart.paymentMethod || 'UPIIntent',
+			savedAt: Date.now(),
+		};
+		localStorage.setItem(getCartStorageKey(), JSON.stringify(payload));
+	} catch (e) {}
+}
+function restoreCartFromStorage() {
+	try {
+		const raw = localStorage.getItem(getCartStorageKey());
+		if (!raw) return;
+		const saved = JSON.parse(raw);
+		if (!saved || !saved.items || Object.keys(saved.items).length === 0) return;
+		if (saved.savedAt && Date.now() - Number(saved.savedAt) > 24 * 60 * 60 * 1000) {
+			localStorage.removeItem(getCartStorageKey());
+			return;
+		}
+		state.cart.restaurantId = saved.restaurantId || null;
+		state.cart.restaurantName = saved.restaurantName || '';
+		state.cart.restaurantArea = saved.restaurantArea || '';
+		state.cart.restaurantSla = saved.restaurantSla || '';
+		state.cart.restaurantDistance = saved.restaurantDistance || '';
+		state.cart.restaurantImage = saved.restaurantImage || '';
+		state.cart.items = saved.items || {};
+		state.cart.cookingRequest = saved.cookingRequest || '';
+		state.cart.couponCode = saved.couponCode || '';
+		state.cart.discount = Number(saved.discount || 0);
+		state.cart.fcClaimed = Boolean(saved.fcClaimed);
+		state.cart.fcManuallyToggled = Boolean(saved.fcManuallyToggled);
+		state.cart.paymentMethod = saved.paymentMethod || 'UPIIntent';
+	} catch (e) {}
+}
 // DOM Elements
 const activeAccountPill = document.getElementById('activeAccountPill');
 const activeAccountText = document.getElementById('activeAccountText');
@@ -111,6 +165,9 @@ const toastEl = document.getElementById('toast');
 // Initialize on Load
 document.addEventListener('DOMContentLoaded', () => {
 	setupTheme();
+	restoreCartFromStorage();
+	updateFloatingCartBar();
+	updateCartView();
 	// Restore pending OTP session if user refreshed
 	const pendingPhone = sessionStorage.getItem('toing_pending_phone');
 	const pendingTid = sessionStorage.getItem('toing_pending_tid');
@@ -2228,6 +2285,7 @@ function updateFloatingCartBar() {
 	} else {
 		bar.classList.add('hidden');
 	}
+	saveCartToStorage();
 }
 async function clearCart() {
 	if (!(await tgConfirm('Clear all items from your cart?'))) return;
@@ -2243,6 +2301,7 @@ async function clearCart() {
 	state.cart.cookingRequest = '';
 	state.cart.fcClaimed = true;
 	state.cart.fcManuallyToggled = false;
+	saveCartToStorage();
 	showToast('Cart cleared');
 	renderMenuItems();
 	updateFloatingCartBar();
@@ -2252,6 +2311,7 @@ async function clearCart() {
 // 4. CART & CHECKOUT (1:1 TOING BOT)
 // ==========================================
 function updateCartView() {
+	saveCartToStorage();
 	const items = Object.values(state.cart.items);
 	const emptyState = document.getElementById('cartEmptyState');
 	const contentWrap = document.getElementById('cartContentWrap');
@@ -3066,6 +3126,7 @@ function clearCartAfterOrder() {
 	state.cart.fcManuallyToggled = false;
 	state.cart.liveBill = null;
 	state.ordersCache = null;
+	saveCartToStorage();
 	updateFloatingCartBar();
 	updateCartView();
 }
