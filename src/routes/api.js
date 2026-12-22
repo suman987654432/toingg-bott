@@ -22,6 +22,63 @@ const BharatPeService = require('../services/bharatpeService');
 const pendingRecharges = new Map();
 const notifiedOrderIds = new Set();
 const chargedOrderIds = new Set();
+const orderAddressMap = new Map();
+// Helper: reuse existing matching Swiggy address on account instead of creating duplicates
+async function findOrAddSwiggyAddress(addrFields, tid, token, userId = '', preferredId = '') {
+	if (!tid || !token) return {
+		success: false,
+		addressId: ''
+	};
+	try {
+		const existingRes = await SwiggyService.getAddresses(tid, token, userId);
+		const list = Array.isArray(existingRes?.addresses) ? existingRes.addresses : [];
+		if (preferredId && !/^(addr_|search_custom_|gps_current_)/i.test(String(preferredId))) {
+			const exact = list.find((a) => String(a.id) === String(preferredId));
+			if (exact) return {
+				success: true,
+				addressId: String(exact.id),
+				reused: true
+			};
+		}
+		const targetLat = Number(addrFields.lat || 0);
+		const targetLng = Number(addrFields.lng || 0);
+		const normStr = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+		const targetAddr = normStr(addrFields.formatted_address || addrFields.address || '');
+		const dup = list.find((a) => {
+			const sameLoc = targetLat && targetLng && a.lat && a.lng && Math.abs(Number(a.lat) - targetLat) < 0.0005 && Math.abs(Number(a.lng) - targetLng) < 0.0005;
+			if (!sameLoc) return false;
+			if (!targetAddr) return true;
+			const aAddr = normStr(a.address || a.address_line1 || a.formatted_address || '');
+			return aAddr && (aAddr.includes(targetAddr.slice(0, 18)) || targetAddr.includes(aAddr.slice(0, 18)));
+		});
+		if (dup && dup.id) {
+			return {
+				success: true,
+				addressId: String(dup.id),
+				reused: true
+			};
+		}
+	} catch (_) {}
+	const added = await SwiggyService.addAddress(addrFields, tid, token, userId);
+	return {
+		success: Boolean(added?.success && added?.addressId),
+		addressId: added?.addressId ? String(added.addressId) : '',
+		reused: false,
+	};
+}
+async function autoDeleteOrderAddress(tgUserId, orderId, active, tid, token, fallbackAddrId = '') {
+	const ord = getUserPlacedOrders(tgUserId).find((o) => String(o.order_id) === String(orderId));
+	const addrId = String(ord?.swiggy_address_id || orderAddressMap.get(String(orderId)) || fallbackAddrId || '');
+	if (!addrId || /^(addr_|search_custom_|gps_current_)/i.test(addrId)) {
+		return false;
+	}
+	orderAddressMap.delete(String(orderId));
+	const delRes = await SwiggyService.deleteAddress(addrId, tid, token).catch(() => null);
+	if (active?._id) {
+		await AccountRepo.deleteAddress(active._id, addrId).catch(() => {});
+	}
+	return Boolean(delRes?.success);
+}
 const SMALL_CAPS_MAP = {
 	a: 'ᴀ',
 	b: 'ʙ',
@@ -1044,1643 +1101,1679 @@ const reverseGeocodeCoords = async (lat, lng) => {
 };
 // Add Address by Swiggy Link / Google Maps Link / Address Text
 router.post('/addresses/add-link', async (req, res) => {
-	try {
-		const {
-			link,
-			name
-		} = req.body;
-		const rawInput = String(link || '').trim();
-		const active = await AccountRepo.getActive(getTgUserId(req));
-		if (!active) {
-			return res.status(400).json({
-				success: false,
-				error: 'No active account'
-			});
-		}
-		let lat = null;
-		let lng = null;
-		let resolvedName = name || '';
-		let resolvedText = '';
-		let resolvedArea = '';
-		let resolvedCity = '';
-		let resolvedFlatNo = '';
-		let resolvedPincode = '';
-		let resolvedPhone = '';
-		let resolvedTag = 'Home';
-		const resolvedUid = active.userId || extractUserIdFromTid(active.tid);
-		// 0. Swiggy Share Address Link (https://www.swiggy.com/ofo/address/<name>/<shareId>)
-		const directOfo = rawInput.match(/swiggy\.com\/ofo\/address\/([^\/\\?&]+)\/([^\/\\?&#\s]+)/i);
-		if (directOfo) {
-			if (!resolvedName) resolvedName = decodeURIComponent(directOfo[1]).trim();
-			const swShare = await SwiggyService.resolveShareAddress(directOfo[2], resolvedUid, rawInput, active.tid, active.token);
-			if (swShare.success && swShare.address) {
-				const a = swShare.address;
-				lat = a.lat;
-				lng = a.lng;
-				resolvedText = a.formatted_address;
-				resolvedFlatNo = a.flat_no;
-				resolvedArea = a.area;
-				resolvedCity = a.city;
-				resolvedPincode = a.pincode;
-				if (!resolvedName && a.name) resolvedName = a.name;
-				if (a.phone) resolvedPhone = a.phone;
-				if (a.tag) resolvedTag = a.tag;
-			}
-		}
-		// 1. Direct URL query params (?lat=...&lng=...) or Google Maps @lat,lng
-		if (!lat || !lng) {
-			const coordMatch = rawInput.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) || rawInput.match(/[?&](?:q|ll|center)=(-?\d+\.\d+),(-?\d+\.\d+)/);
-			if (coordMatch) {
-				lat = parseFloat(coordMatch[1]);
-				lng = parseFloat(coordMatch[2]);
-			}
-			try {
-				const urlObj = new URL(rawInput);
-				if (urlObj.searchParams.get('lat')) lat = parseFloat(urlObj.searchParams.get('lat'));
-				if (urlObj.searchParams.get('lng')) lng = parseFloat(urlObj.searchParams.get('lng'));
-			} catch (e) {}
-		}
-		// 2. If Swiggy onelink / short URL, follow redirect or resolve share link
-		if (!lat && /^https?:\/\//i.test(rawInput)) {
-			let shareErr = '';
-			try {
-				const r = await axios.get(rawInput, {
-					maxRedirects: 5,
-					headers: {
-						'user-agent': 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36'
-					},
-					timeout: 6000,
-					validateStatus: () => true,
-				});
-				const finalUrl = r.request?.res?.responseUrl || rawInput;
-				let decodedFinalUrl = finalUrl;
 				try {
-					decodedFinalUrl = decodeURIComponent(decodeURIComponent(finalUrl));
-				} catch (e) {
-					try {
-						decodedFinalUrl = decodeURIComponent(finalUrl);
-					} catch (e2) {}
-				}
-				const mFinal = decodedFinalUrl.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) || decodedFinalUrl.match(/[?&]lat=(-?\d+\.\d+).*?[?&]lng=(-?\d+\.\d+)/);
-				if (mFinal) {
-					lat = parseFloat(mFinal[1]);
-					lng = parseFloat(mFinal[2]);
-				}
-				const htmlStr = typeof r.data === 'string' ? r.data : '';
-				const decodedHtml = htmlStr.replace(/%2F/gi, '/').replace(/%3A/gi, ':').replace(/%3F/gi, '?').replace(/%3D/gi, '=').replace(/%26/gi, '&');
-				const ofoMatch = decodedFinalUrl.match(/swiggy\.com\/ofo\/address\/([^\/\\?&]+)\/([^\/\\?&#\s]+)/i) || decodedHtml.match(/swiggy\.com\/ofo\/address\/([^\/\\?&]+)\/([^\/\\?&#\s"'<>]+)/i);
-				if (ofoMatch) {
-					const slugName = decodeURIComponent(ofoMatch[1]).trim();
-					const swShare = await SwiggyService.resolveShareAddress(ofoMatch[2], resolvedUid, `https://www.swiggy.com/ofo/address/${ofoMatch[1]}/${ofoMatch[2]}?pushScreen=true`, active.tid, active.token);
-					if (swShare.success && swShare.address) {
-						const a = swShare.address;
-						lat = a.lat;
-						lng = a.lng;
-						resolvedText = a.formatted_address;
-						resolvedFlatNo = a.flat_no;
-						resolvedArea = a.area;
-						resolvedCity = a.city;
-						resolvedPincode = a.pincode;
-						if (a.name) resolvedName = a.name;
-						else if (!resolvedName && slugName && slugName.toLowerCase() !== 'user') resolvedName = slugName;
-						if (a.phone) resolvedPhone = String(a.phone).replace(/\D/g, '').slice(-10);
-						if (a.tag) resolvedTag = a.tag;
+					const {
+						link,
+						name
+					} = req.body;
+					const rawInput = String(link || '').trim();
+					const active = await AccountRepo.getActive(getTgUserId(req));
+					if (!active) {
+						return res.status(400).json({
+							success: false,
+							error: 'No active account'
+						});
+					}
+					let lat = null;
+					let lng = null;
+					let resolvedName = name || '';
+					let resolvedText = '';
+					let resolvedArea = '';
+					let resolvedCity = '';
+					let resolvedFlatNo = '';
+					let resolvedPincode = '';
+					let resolvedPhone = '';
+					let resolvedTag = 'Home';
+					const resolvedUid = active.userId || extractUserIdFromTid(active.tid);
+					// 0. Swiggy Share Address Link (https://www.swiggy.com/ofo/address/<name>/<shareId>)
+					const directOfo = rawInput.match(/swiggy\.com\/ofo\/address\/([^\/\\?&]+)\/([^\/\\?&#\s]+)/i);
+					if (directOfo) {
+						if (!resolvedName) resolvedName = decodeURIComponent(directOfo[1]).trim();
+						const swShare = await SwiggyService.resolveShareAddress(directOfo[2], resolvedUid, rawInput, active.tid, active.token);
+						if (swShare.success && swShare.address) {
+							const a = swShare.address;
+							lat = a.lat;
+							lng = a.lng;
+							resolvedText = a.formatted_address;
+							resolvedFlatNo = a.flat_no;
+							resolvedArea = a.area;
+							resolvedCity = a.city;
+							resolvedPincode = a.pincode;
+							if (!resolvedName && a.name) resolvedName = a.name;
+							if (a.phone) resolvedPhone = a.phone;
+							if (a.tag) resolvedTag = a.tag;
+						}
+					}
+					// 1. Direct URL query params (?lat=...&lng=...) or Google Maps @lat,lng
+					if (!lat || !lng) {
+						const coordMatch = rawInput.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) || rawInput.match(/[?&](?:q|ll|center)=(-?\d+\.\d+),(-?\d+\.\d+)/);
+						if (coordMatch) {
+							lat = parseFloat(coordMatch[1]);
+							lng = parseFloat(coordMatch[2]);
+						}
+						try {
+							const urlObj = new URL(rawInput);
+							if (urlObj.searchParams.get('lat')) lat = parseFloat(urlObj.searchParams.get('lat'));
+							if (urlObj.searchParams.get('lng')) lng = parseFloat(urlObj.searchParams.get('lng'));
+						} catch (e) {}
+					}
+					// 2. If Swiggy onelink / short URL, follow redirect or resolve share link
+					if (!lat && /^https?:\/\//i.test(rawInput)) {
+						let shareErr = '';
+						try {
+							const r = await axios.get(rawInput, {
+								maxRedirects: 5,
+								headers: {
+									'user-agent': 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36'
+								},
+								timeout: 6000,
+								validateStatus: () => true,
+							});
+							const finalUrl = r.request?.res?.responseUrl || rawInput;
+							let decodedFinalUrl = finalUrl;
+							try {
+								decodedFinalUrl = decodeURIComponent(decodeURIComponent(finalUrl));
+							} catch (e) {
+								try {
+									decodedFinalUrl = decodeURIComponent(finalUrl);
+								} catch (e2) {}
+							}
+							const mFinal = decodedFinalUrl.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) || decodedFinalUrl.match(/[?&]lat=(-?\d+\.\d+).*?[?&]lng=(-?\d+\.\d+)/);
+							if (mFinal) {
+								lat = parseFloat(mFinal[1]);
+								lng = parseFloat(mFinal[2]);
+							}
+							const htmlStr = typeof r.data === 'string' ? r.data : '';
+							const decodedHtml = htmlStr.replace(/%2F/gi, '/').replace(/%3A/gi, ':').replace(/%3F/gi, '?').replace(/%3D/gi, '=').replace(/%26/gi, '&');
+							const ofoMatch = decodedFinalUrl.match(/swiggy\.com\/ofo\/address\/([^\/\\?&]+)\/([^\/\\?&#\s]+)/i) || decodedHtml.match(/swiggy\.com\/ofo\/address\/([^\/\\?&]+)\/([^\/\\?&#\s"'<>]+)/i);
+							if (ofoMatch) {
+								const slugName = decodeURIComponent(ofoMatch[1]).trim();
+								const swShare = await SwiggyService.resolveShareAddress(ofoMatch[2], resolvedUid, `https://www.swiggy.com/ofo/address/${ofoMatch[1]}/${ofoMatch[2]}?pushScreen=true`, active.tid, active.token);
+								if (swShare.success && swShare.address) {
+									const a = swShare.address;
+									lat = a.lat;
+									lng = a.lng;
+									resolvedText = a.formatted_address;
+									resolvedFlatNo = a.flat_no;
+									resolvedArea = a.area;
+									resolvedCity = a.city;
+									resolvedPincode = a.pincode;
+									if (a.name) resolvedName = a.name;
+									else if (!resolvedName && slugName && slugName.toLowerCase() !== 'user') resolvedName = slugName;
+									if (a.phone) resolvedPhone = String(a.phone).replace(/\D/g, '').slice(-10);
+									if (a.tag) resolvedTag = a.tag;
+								} else {
+									if (!resolvedName && slugName && slugName.toLowerCase() !== 'user') resolvedName = slugName;
+									shareErr = swShare.error || 'Failed to resolve share link';
+								}
+							}
+						} catch (e) {}
+						if (!lat || !lng) {
+							return res.status(400).json({
+								success: false,
+								error: shareErr ? `Swiggy Share Link error${resolvedName ? ` (${resolvedName})` : ''}: ${shareErr}` : `Could not extract coordinates from this link${resolvedName ? ` (Recipient: ${resolvedName})` : ''}. Please paste a Swiggy Share Address Link or Google Maps link!`,
+							});
+						}
+					}
+					// 3. Reverse geocode if we got lat/lng from link (and no formatted text yet), or forward geocode plain text
+					if (lat && lng) {
+						if (!resolvedText) {
+							const swRev = await SwiggyService.recommendAddress(lat, lng, active.tid, active.token);
+							const rev = (swRev?.success && swRev.display) ? swRev : await reverseGeocodeCoords(lat, lng);
+							if (rev) {
+								resolvedText = rev.display;
+								resolvedArea = rev.area;
+								resolvedCity = rev.city;
+							}
+						}
 					} else {
-						if (!resolvedName && slugName && slugName.toLowerCase() !== 'user') resolvedName = slugName;
-						shareErr = swShare.error || 'Failed to resolve share link';
+						const geo = await geocodeAddress([`${rawInput}, India`, rawInput]);
+						if (geo) {
+							lat = geo.lat;
+							lng = geo.lng;
+							resolvedText = geo.display || rawInput;
+						}
 					}
-				}
-			} catch (e) {}
-			if (!lat || !lng) {
-				return res.status(400).json({
-					success: false,
-					error: shareErr ? `Swiggy Share Link error${resolvedName ? ` (${resolvedName})` : ''}: ${shareErr}` : `Could not extract coordinates from this link${resolvedName ? ` (Recipient: ${resolvedName})` : ''}. Please paste a Swiggy Share Address Link or Google Maps link!`,
-				});
-			}
-		}
-		// 3. Reverse geocode if we got lat/lng from link (and no formatted text yet), or forward geocode plain text
-		if (lat && lng) {
-			if (!resolvedText) {
-				const swRev = await SwiggyService.recommendAddress(lat, lng, active.tid, active.token);
-				const rev = (swRev?.success && swRev.display) ? swRev : await reverseGeocodeCoords(lat, lng);
-				if (rev) {
-					resolvedText = rev.display;
-					resolvedArea = rev.area;
-					resolvedCity = rev.city;
-				}
-			}
-		} else {
-			const geo = await geocodeAddress([`${rawInput}, India`, rawInput]);
-			if (geo) {
-				lat = geo.lat;
-				lng = geo.lng;
-				resolvedText = geo.display || rawInput;
-			}
-		}
-		const userCity = resolvedCity || active.addresses?.[0]?.city || 'Patna';
-		const displayAddress = resolvedFlatNo && resolvedText && !resolvedText.toLowerCase().includes(resolvedFlatNo.toLowerCase()) ? `${resolvedFlatNo}, ${resolvedText}` : (resolvedText || rawInput);
-		const finalLat = lat || active.addresses?.[0]?.lat || 25.6074;
-		const finalLng = lng || active.addresses?.[0]?.lng || 85.1587;
-		let swiggyAddrId = '';
-		if (active.tid && active.token) {
-			const swAdd = await SwiggyService.addAddress({
-				name: resolvedName || active.userName || 'Delivery User',
-				phone: resolvedPhone || active.phone,
-				formatted_address: displayAddress,
-				flat_no: resolvedFlatNo || displayAddress.split(',')[0] || '',
-				area: resolvedArea || userCity,
-				city: userCity,
-				pincode: resolvedPincode || '800001',
-				tag: resolvedTag,
-				lat: finalLat,
-				lng: finalLng,
-			}, active.tid, active.token, resolvedUid);
-			if (swAdd.success && swAdd.addressId) swiggyAddrId = swAdd.addressId;
-		}
-		const finalReceiverPhone = String(resolvedPhone || active.phone || '').replace(/\D/g, '').slice(-10) || String(active.phone || '');
-		const newAddress = {
-			id: swiggyAddrId || ('addr_' + Date.now()),
-			name: resolvedName || active.userName || 'Delivery User',
-			phone: `+91 ${finalReceiverPhone}`,
-			mobile: finalReceiverPhone,
-			address_line1: displayAddress,
-			address_line2: '',
-			address: displayAddress,
-			area: resolvedArea,
-			city: userCity,
-			pincode: resolvedPincode || '',
-			lat: finalLat,
-			lng: finalLng,
-			tag: resolvedTag || 'OTHER',
-			isAccountAddress: false,
-			isUserSaved: true,
-			addedAt: Date.now(),
-		};
-		await AccountRepo.addAddress(active._id, newAddress);
-		await AccountRepo.setSelectedAddress(active._id, newAddress.id);
-		await AccountRepo.syncUserAddress(getTgUserId(req), newAddress, true);
-		res.json({
-			success: true,
-			message: 'Address added successfully!',
-			address: newAddress
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-// Add Address Manually
-router.post('/addresses/add-manual', async (req, res) => {
-	try {
-		const {
-			name,
-			phone,
-			addressLine1,
-			addressLine2,
-			city,
-			tag,
-			lat,
-			lng
-		} = req.body;
-		const active = await AccountRepo.getActive(getTgUserId(req));
-		if (!active) {
-			return res.status(400).json({
-				success: false,
-				error: 'No active account'
-			});
-		}
-		const targetCity = city || active.addresses?.[0]?.city || 'Patna';
-		let resolvedLat = parseFloat(lat) || null;
-		let resolvedLng = parseFloat(lng) || null;
-		if (!resolvedLat || !resolvedLng) {
-			const geo = await geocodeAddress([
-				[addressLine2, targetCity, 'India'].filter(Boolean).join(', '),
-				[addressLine1, addressLine2, targetCity, 'India'].filter(Boolean).join(', '),
-				[addressLine1, targetCity, 'India'].filter(Boolean).join(', '), `${targetCity}, India`,
-			]);
-			if (geo) {
-				resolvedLat = geo.lat;
-				resolvedLng = geo.lng;
-			}
-		}
-		const finalLat = resolvedLat || active.addresses?.[0]?.lat || 25.6074;
-		const finalLng = resolvedLng || active.addresses?.[0]?.lng || 85.1587;
-		let swiggyAddrId = '';
-		if (active.tid && active.token) {
-			const resolvedUid = active.userId || extractUserIdFromTid(active.tid);
-			const swAdd = await SwiggyService.addAddress({
-				name: name || active.userName || 'Delivery User',
-				phone: phone || active.phone,
-				formatted_address: [addressLine1, addressLine2, targetCity, 'India'].filter(Boolean).join(', '),
-				flat_no: addressLine1 || 'Manual Address',
-				address_line2: addressLine2 || '',
-				landmark: addressLine2 || '',
-				area: addressLine2 || targetCity,
-				city: targetCity,
-				lat: finalLat,
-				lng: finalLng,
-				tag: tag || 'OTHER',
-			}, active.tid, active.token, resolvedUid);
-			if (swAdd.success && swAdd.addressId) swiggyAddrId = swAdd.addressId;
-		}
-		const newAddress = {
-			id: swiggyAddrId || ('addr_' + Date.now()),
-			name: name || active.userName || 'Delivery User',
-			phone: phone || `+91 ${active.phone}`,
-			address_line1: addressLine1 || 'Manual Address',
-			address_line2: addressLine2 || '',
-			city: targetCity,
-			lat: finalLat,
-			lng: finalLng,
-			tag: tag || 'OTHER',
-			isAccountAddress: true,
-			addedAt: Date.now(),
-		};
-		await AccountRepo.addAddress(active._id, newAddress);
-		await AccountRepo.setSelectedAddress(active._id, newAddress.id);
-		await AccountRepo.syncUserAddress(getTgUserId(req), newAddress, true);
-		res.json({
-			success: true,
-			message: 'Address created successfully!',
-			address: newAddress
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-// Update Address
-router.put('/addresses/:id', async (req, res) => {
-	try {
-		const {
-			name,
-			phone,
-			addressLine1,
-			addressLine2,
-			city,
-			tag,
-			lat,
-			lng
-		} = req.body;
-		const active = await AccountRepo.getActive(getTgUserId(req));
-		if (!active) {
-			return res.status(400).json({
-				success: false,
-				error: 'No active account'
-			});
-		}
-		const existing = (active.addresses || []).find((a) => String(a.id || a._id) === String(req.params.id));
-		const base = existing || {};
-		const targetCity = city || base.city || 'Patna';
-		const updatedFields = {
-			id: String(req.params.id || base.id || ('addr_' + Date.now())),
-			name: name || base.name || active.userName || 'Delivery User',
-			phone: phone || base.phone || base.mobile || `+91 ${active.phone}`,
-			mobile: phone || base.mobile || base.phone || active.phone,
-			address_line1: addressLine1 !== undefined ? addressLine1 : (base.address_line1 || base.flat_no || ''),
-			address_line2: addressLine2 !== undefined ? addressLine2 : (base.address_line2 || base.landmark || ''),
-			flat_no: addressLine1 !== undefined ? addressLine1 : (base.flat_no || ''),
-			landmark: addressLine2 !== undefined ? addressLine2 : (base.landmark || ''),
-			city: targetCity,
-			tag: tag || base.tag || 'HOME',
-		};
-		const reqLat = parseFloat(lat);
-		const reqLng = parseFloat(lng);
-		if (reqLat && reqLng) {
-			updatedFields.lat = reqLat;
-			updatedFields.lng = reqLng;
-		} else {
-			const geo = await geocodeAddress([
-				[updatedFields.address_line2, targetCity, 'India'].filter(Boolean).join(', '),
-				[updatedFields.address_line1, updatedFields.address_line2, targetCity, 'India'].filter(Boolean).join(', '),
-				[updatedFields.address_line1, targetCity, 'India'].filter(Boolean).join(', '), `${targetCity}, India`,
-			]);
-			if (geo) {
-				updatedFields.lat = geo.lat;
-				updatedFields.lng = geo.lng;
-			} else {
-				updatedFields.lat = base.lat || 25.6074;
-				updatedFields.lng = base.lng || 85.1587;
-			}
-		}
-		// Sync edited address to Swiggy so it gets a real Swiggy address_id (for cart delivery & order placement)
-		if (active.tid && active.token) {
-			const resolvedUid = active.userId || extractUserIdFromTid(active.tid);
-			const swAdd = await SwiggyService.addAddress({
-				name: updatedFields.name,
-				phone: updatedFields.mobile || updatedFields.phone,
-				formatted_address: [updatedFields.address_line1, updatedFields.address_line2, targetCity, 'India'].filter(Boolean).join(', '),
-				flat_no: updatedFields.flat_no || updatedFields.address_line1,
-				address_line2: updatedFields.address_line2,
-				landmark: updatedFields.landmark,
-				area: updatedFields.address_line2 || targetCity,
-				city: targetCity,
-				lat: updatedFields.lat,
-				lng: updatedFields.lng,
-				tag: updatedFields.tag,
-			}, active.tid, active.token, resolvedUid);
-			if (swAdd.success && swAdd.addressId) {
-				updatedFields.id = swAdd.addressId;
-			}
-		}
-		if (existing) {
-			await AccountRepo.updateAddress(active._id, req.params.id, updatedFields);
-			if (String(active.selectedAddressId) === String(req.params.id) && updatedFields.id !== req.params.id) {
-				await AccountRepo.setSelectedAddress(active._id, updatedFields.id);
-			}
-		} else {
-			await AccountRepo.addAddress(active._id, updatedFields);
-			await AccountRepo.setSelectedAddress(active._id, updatedFields.id);
-		}
-		await AccountRepo.updateUserAddress(getTgUserId(req), req.params.id, updatedFields);
-		res.json({
-			success: true,
-			message: 'Address updated successfully!',
-			address: {
-				...base,
-				...updatedFields
-			}
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-// Delete Address
-router.delete('/addresses/:id', async (req, res) => {
-	try {
-		const tgUserId = getTgUserId(req);
-		await AccountRepo.deleteUserAddress(tgUserId, req.params.id);
-		const active = await AccountRepo.getActive(tgUserId);
-		if (active) {
-			await AccountRepo.deleteAddress(active._id, req.params.id);
-			if (active.tid && active.token && !String(req.params.id).startsWith('addr_')) {
-				await Promise.race([
-					SwiggyService.deleteAddress(req.params.id, active.tid, active.token).catch(() => {}),
-					new Promise((r) => setTimeout(r, 2500))
-				]);
-			}
-		}
-		res.json({
-			success: true,
-			message: 'Address deleted'
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-/* =========================================
-   3. SEARCH & MENU (DIRECT LIVE SWIGGY APIS)
-   ========================================= */
-const browseCache = new Map();
-const BROWSE_CACHE_TTL_MS = 45000;
-const getBrowseCache = (key) => {
-	const hit = browseCache.get(key);
-	if (!hit) return null;
-	if (Date.now() - hit.ts > BROWSE_CACHE_TTL_MS) {
-		browseCache.delete(key);
-		return null;
-	}
-	return hit.val;
-};
-const setBrowseCache = (key, val) => {
-	if (browseCache.size >= 120) {
-		const oldest = browseCache.keys().next().value;
-		if (oldest) browseCache.delete(oldest);
-	}
-	browseCache.set(key, {
-		ts: Date.now(),
-		val
-	});
-};
-router.post('/search', async (req, res) => {
-	try {
-		const {
-			query
-		} = req.body;
-		let {
-			lat,
-			lng,
-			city
-		} = req.body;
-		const {
-			active,
-			tid,
-			token
-		} = await getActiveCreds(getTgUserId(req));
-		const selected = active?.addresses?.find((a) => a.id === active.selectedAddressId) || active?.addresses?.[0];
-		// Use Selected Address lat & lng dynamically; require an address if none selected
-		if (!lat || !lng) {
-			lat = selected?.lat;
-			lng = selected?.lng;
-		}
-		if (!lat || !lng) {
-			return res.json({
-				success: false,
-				error: 'Please select a delivery address first.',
-				count: 0,
-				openNowCount: 0,
-				restaurants: [],
-			});
-		}
-		if (!city) {
-			city = selected?.city || '';
-		}
-		const searchQuery = query || 'Pizza';
-		const searchKey = `search:${Number(lat).toFixed(4)},${Number(lng).toFixed(4)}:${String(searchQuery).trim().toLowerCase()}`;
-		let restaurants = getBrowseCache(searchKey);
-		if (!restaurants) {
-			const swiggyResult = await SwiggyService.searchRestaurants(searchQuery, lat, lng, tid, token, city);
-			restaurants = swiggyResult.restaurants || [];
-			if (restaurants.length > 0) setBrowseCache(searchKey, restaurants);
-		}
-		res.json({
-			success: true,
-			query: searchQuery,
-			count: restaurants.length,
-			openNowCount: restaurants.filter((r) => r.isOpen).length,
-			restaurants,
-			deliveringTo: {
-				lat,
-				lng,
-				city,
-				addressId: active?.selectedAddressId || selected?.id || '',
-			},
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.get('/menu/:restaurantId', async (req, res) => {
-	try {
-		const {
-			restaurantId
-		} = req.params;
-		let {
-			lat,
-			lng,
-			areaName
-		} = req.query;
-		const {
-			active,
-			tid,
-			token
-		} = await getActiveCreds(getTgUserId(req));
-		const selected = active?.addresses?.find((a) => a.id === active.selectedAddressId) || active?.addresses?.[0];
-		if (!lat || !lng) {
-			lat = selected?.lat || 25.6074;
-			lng = selected?.lng || 85.1587;
-		}
-		const defaultCity = selected?.city || 'Patna';
-		const menuKey = `menuv2:${restaurantId}:${Number(lat).toFixed(4)},${Number(lng).toFixed(4)}`;
-		let cachedMenu = getBrowseCache(menuKey);
-		if (!cachedMenu) {
-			const swiggyResult = await SwiggyService.getMenu(restaurantId, lat, lng, tid, token);
-			cachedMenu = {
-				items: swiggyResult.items || [],
-				outlets: swiggyResult.outlets || [],
-			};
-			if (cachedMenu.items.length > 0) setBrowseCache(menuKey, cachedMenu);
-		}
-		res.json({
-			success: true,
-			restaurant: {
-				id: restaurantId,
-				name: req.query.name || '',
-				areaName: areaName || defaultCity,
-				avgRating: req.query.avgRating || '4.1',
-				deliveryTime: req.query.deliveryTime || '25-30 mins',
-				distance: req.query.distance || '2.1 KM',
-				cuisines: req.query.cuisines || '',
-				imageUrl: req.query.imageUrl || '',
-			},
-			items: cachedMenu.items,
-			outlets: cachedMenu.outlets || [],
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-/* =========================================
-   4. CART & COUPONS (DIRECT LIVE SWIGGY APIS)
-   ========================================= */
-router.get('/payment-options', async (req, res) => {
-	try {
-		const {
-			active,
-			tid,
-			token,
-			userId
-		} = await getActiveCreds(getTgUserId(req));
-		if (!tid || !token) {
-			return res.json({
-				success: false,
-				error: 'Login required to fetch payment options',
-				groups: []
-			});
-		}
-		const selected = active?.addresses?.find((a) => a.id === active.selectedAddressId) || active?.addresses?.[0];
-		const addressId = req.query.addressId || selected?.id || '';
-		const result = await SwiggyService.getPaymentOptions(addressId, tid, token, userId);
-		res.json(result);
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message,
-			groups: []
-		});
-	}
-});
-router.post('/cart/update', async (req, res) => {
-	try {
-		const {
-			active,
-			tid,
-			token,
-			userId
-		} = await getActiveCreds(getTgUserId(req));
-		let cartPayload = req.body;
-		if (!cartPayload.cartItems && Array.isArray(req.body.items)) {
-			const selected = active?.addresses?.find((a) => a.id === active.selectedAddressId) || active?.addresses?.[0] || {};
-			const lat = Number(req.body.lat || selected.lat || 25.6074);
-			const lng = Number(req.body.lng || selected.lng || 85.1587);
-			const rawAddrId = String(req.body.addressId || selected.id || active?.selectedAddressId || '');
-			const addressId = rawAddrId.startsWith('addr_') ? '' : rawAddrId;
-			const reqItemsSub = Array.isArray(req.body.items) ? req.body.items.reduce((s, i) => s + Number(i.price || 0) * Number(i.quantity || 1), 0) : 0;
-			const initialCoupon = String(req.body.couponCode || (req.body.autoApplyBhim !== false && reqItemsSub >= 99 ? 'NAVIUPINEW' : ''));
-			cartPayload = {
-				address_nudge_check: false,
-				batch_opt_in: false,
-				first_time_user: true,
-				cart_type: 'REGULAR',
-				selected_sla_option: 'STANDARD',
-				customer_selected_sla_option: '',
-				delivery_type_opt_in: false,
-				cart_journey_ctx: {
-					cart_category_type: '',
-					cart_initialization_source: '',
-					request_contexts: []
-				},
-				cartLatLong: {
-					lat,
-					lng
-				},
-				cart_saved_preferences: {
-					is_cutlery_opted: 'false',
-					is_free_cash_opted: 'true'
-				},
-				cutleryComments: String(req.body.cookingRequest || ''),
-				address_id: addressId,
-				restaurantId: String(req.body.restaurantId || ''),
-				parent_restaurant_id: String(req.body.restaurantId || ''),
-				restaurantName: String(req.body.restaurantName || ''),
-				couponCode: initialCoupon,
-				cartItems: req.body.items.map((i) => ({
-					menu_item_id: String(i.baseId || i.id),
-					quantity: Number(i.quantity || 1),
-					addons: (i.addons || []).map((a) => ({
-						choice_id: String(a.choice_id || a.id || ''),
-						group_id: String(a.group_id || ''),
-						name: String(a.name || ''),
-						price: Math.round(Number(a.price || 0) * 100),
-					})),
-					variants: (i.variants || []).map((v) => ({
-						group_id: String(v.group_id || ''),
-						isSelected: false,
-						name: String(v.name || ''),
-						variation_id: String(v.variation_id || v.id || ''),
-					})),
-					cost: Math.round(Number(i.price || 0) * 100),
-				})),
-			};
-		}
-		let result = await SwiggyService.updateCart(cartPayload, tid, token, userId);
-		if ((!result.success || !result.data?.data) && cartPayload.couponCode && typeof result.error === 'string' && /<!doctype|<html|<meta/i.test(result.error)) {
-			// Retry once without couponCode if Swiggy returned a GenericError HTML page
-			cartPayload.couponCode = '';
-			result = await SwiggyService.updateCart(cartPayload, tid, token, userId);
-		}
-		if (!result.success || !result.data?.data || (result.data?.statusCode && result.data.statusCode !== 0)) {
-			const rawErr = result.data?.statusMessage || result.data?.titleMessage || (typeof result.error === 'string' ? result.error : 'Could not update cart on Swiggy');
-			const isHtmlErr = typeof rawErr === 'string' && /<!doctype|<html|<meta|<script/i.test(rawErr);
-			const errMsg = isHtmlErr ? 'Swiggy server busy — please tap Refresh (🔄) to retry.' : String(rawErr).slice(0, 160);
-			return res.json({
-				success: false,
-				error: errMsg,
-				errorCodes: result.data?.errorCodes || [],
-				data: isHtmlErr ? null : (result.data || null),
-				bill: null,
-			});
-		}
-		let d = result.data.data;
-		let autoAppliedCoupon = null;
-		let bhimStatus = '';
-		let bhimReason = '';
-		const extractReferralCash = (cartData) => {
-			if (!cartData) return 0;
-			const row = (cartData.rendering_details || []).find((r) => {
-				const k = String(r.key || '').toLowerCase();
-				const txt = String(r.display_text || '').toLowerCase();
-				return k === 'offercashreward' || k.includes('freecash') || k.includes('free_cash') || k.includes('food_coin') || /free\s*cash|food\s*coin|offer\s*cash/i.test(txt);
-			});
-			const rowVal = row ? Number(String(row.value ?? row.intermediateText ?? 0).replace(/[^\d.-]/g, '')) : 0;
-			return Math.abs(Math.round(rowVal || Number(cartData.swiggy_money || cartData.free_cash_applied || cartData.offer_cash_reward || cartData.trade_discount_reward_amount || 0)));
-		};
-		const reqItemsSubtotalForBhim = Array.isArray(req.body.items) ? req.body.items.reduce((s, i) => s + Number(i.price || 0) * Number(i.quantity || 1), 0) : 0;
-		const itemTotalForBhim = Math.max(Number(d.cart_subtotal ?? d.item_total ?? 0), reqItemsSubtotalForBhim);
-		const appliedCouponRaw = String(d.coupon_applied || d.coupon_code || '').toUpperCase();
-		const initialCouponDisc = Number(d.coupon_discount_total || 0);
-		const isInitialCouponValid = initialCouponDisc > 0 && d.is_coupon_valid !== 0;
-		if (appliedCouponRaw === 'NAVIUPINEW' && isInitialCouponValid) {
-			bhimStatus = 'applied';
-			if (!req.body.couponCode) {
-				autoAppliedCoupon = {
-					code: 'NAVIUPINEW',
-					discount: initialCouponDisc,
-				};
-			}
-		} else if (appliedCouponRaw === 'NAVIUPINEW' && (d.is_coupon_valid === 0 || initialCouponDisc === 0)) {
-			// Swiggy rejected NAVIUPINEW on this cart/account — do NOT fake-apply it
-			bhimStatus = itemTotalForBhim >= 99 ? 'off' : 'need_99';
-			bhimReason = d.coupon_error_message || 'NAVIUPINEW ₹30 not available on this order';
-		} else if (result.success && tid && req.body.autoApplyBhim !== false && !req.body.couponCode && !d.coupon_applied && !d.is_coupon_applied) {
-			if (itemTotalForBhim >= 99) {
-				try {
-					const bhimRes = await SwiggyService.applyCoupon('NAVIUPINEW', tid, token, userId, {
-						lat: cartPayload?.cartLatLong?.lat,
-						lng: cartPayload?.cartLatLong?.lng,
-						addressId: cartPayload?.address_id,
+					const userCity = resolvedCity || active.addresses?.[0]?.city || 'Patna';
+					const displayAddress = resolvedFlatNo && resolvedText && !resolvedText.toLowerCase().includes(resolvedFlatNo.toLowerCase()) ? `${resolvedFlatNo}, ${resolvedText}` : (resolvedText || rawInput);
+					const finalLat = lat || active.addresses?.[0]?.lat || 25.6074;
+					const finalLng = lng || active.addresses?.[0]?.lng || 85.1587;
+					let swiggyAddrId = '';
+					if (active.tid && active.token) {
+						const swAdd = await SwiggyService.addAddress({
+								const swAdd = await findOrAddSwiggyAddress({
+									name: resolvedName || active.userName || 'Delivery User',
+									phone: resolvedPhone || active.phone,
+									formatted_address: displayAddress,
+									flat_no: resolvedFlatNo || displayAddress.split(',')[0] || '',
+									area: resolvedArea || userCity,
+									city: userCity,
+									pincode: resolvedPincode || '800001',
+									tag: resolvedTag,
+									lat: finalLat,
+									lng: finalLng,
+								}, active.tid, active.token, resolvedUid);
+								if (swAdd.success && swAdd.addressId) swiggyAddrId = swAdd.addressId;
+							}
+							const finalReceiverPhone = String(resolvedPhone || active.phone || '').replace(/\D/g, '').slice(-10) || String(active.phone || '');
+							const newAddress = {
+								id: swiggyAddrId || ('addr_' + Date.now()),
+								name: resolvedName || active.userName || 'Delivery User',
+								phone: `+91 ${finalReceiverPhone}`,
+								mobile: finalReceiverPhone,
+								address_line1: displayAddress,
+								address_line2: '',
+								address: displayAddress,
+								area: resolvedArea,
+								city: userCity,
+								pincode: resolvedPincode || '',
+								lat: finalLat,
+								lng: finalLng,
+								tag: resolvedTag || 'OTHER',
+								isAccountAddress: false,
+								isUserSaved: true,
+								addedAt: Date.now(),
+							}; await AccountRepo.addAddress(active._id, newAddress); await AccountRepo.setSelectedAddress(active._id, newAddress.id); await AccountRepo.syncUserAddress(getTgUserId(req), newAddress, true); res.json({
+								success: true,
+								message: 'Address added successfully!',
+								address: newAddress
+							});
+						}
+						catch (err) {
+							res.status(500).json({
+								success: false,
+								error: err.message
+							});
+						}
 					});
-					const d2 = bhimRes?.data?.data || {};
-					const d2Disc = Number(d2.coupon_discount_total || 0);
-					if (bhimRes.success && d2Disc > 0 && d2.is_coupon_valid !== 0) {
-						d = d2;
-						result.data = bhimRes.data;
-						bhimStatus = 'applied';
-						autoAppliedCoupon = {
-							code: d2.coupon_applied || d2.coupon_code || 'NAVIUPINEW',
-							discount: d2Disc,
-						};
-					} else {
-						bhimStatus = 'off';
-						bhimReason = d2.coupon_error_message || bhimRes?.data?.statusMessage || bhimRes?.error?.statusMessage || 'NAVIUPINEW ₹30 not available on this account';
-					}
-				} catch (e) {
-					bhimStatus = 'off';
-				}
-			} else {
-				bhimStatus = 'need_99';
-			}
-		}
-		const reqItemsSubtotal = Array.isArray(req.body.items) ? req.body.items.reduce((s, i) => s + Number(i.price || 0) * Number(i.quantity || 1), 0) : 0;
-		const rawSwiggySubtotal = Number(d.cart_subtotal ?? d.item_total ?? reqItemsSubtotal);
-		const referralCash = extractReferralCash(d);
-		const itemSubtotal = (referralCash > 0 && reqItemsSubtotal > rawSwiggySubtotal && Math.abs((reqItemsSubtotal - referralCash) - rawSwiggySubtotal) <= 2) ? reqItemsSubtotal : rawSwiggySubtotal;
-		// Check if Swiggy genuinely unlocks Free Delivery for this restaurant/location:
-		// 1. Swiggy appliedTradeCampaignHeaders has FREE_DELIVERY
-		// 2. Swiggy fullCouponLessFreeDeliveryApplied is true
-		// 3. Swiggy offerPresentationInfo has deliveryFeeSavingsInfo (e.g. "₹25 saved with free delivery")
-		// 4. Rendering details has key 'free_non_super_delivery_exclusive' or value 'FREE'
-		const hasFreeDeliveryCampaign = (d.appliedTradeCampaignHeaders || []).some(
-			(c) => c.discountType === 'FREE_DELIVERY' || c.shareType === 'FREE_DELIVERY') || Boolean(d.fullCouponLessFreeDeliveryApplied) || Boolean(d.offerPresentationInfo?.deliveryFeeSavingsInfo);
-		const deliveryRow = (d.rendering_details || []).find(
-			(r) => ['free_non_super_delivery_exclusive', 'positive_delivery_charges_exclusive', 'delivery_charges', 'delivery_fee'].includes(String(r.key || '')) || /delivery fee/i.test(String(r.display_text || '')));
-		const rawDelivLabel = String(deliveryRow?.display_text || '').replace(/^"+|"+$/g, '').trim() || 'Delivery Fee';
-		const itemTotalRow = (d.rendering_details || []).find((r) => r.key === 'item_total');
-		const rawDeliveryFee = Number(d.delivery_charges ?? 0);
-		const isFreeDelivery = hasFreeDeliveryCampaign || deliveryRow?.key === 'free_non_super_delivery_exclusive' || String(deliveryRow?.value || '').toUpperCase() === 'FREE' || rawDeliveryFee === 0;
-		const deliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
-		const deliveryStrikeOff = deliveryRow?.intermediateText || d.deliveryChargeStrikeOffAmount || (rawDeliveryFee > 0 ? String(rawDeliveryFee) : '25');
-		const taxes = Number(d.total_tax ?? d.taxes?.GST ?? 0);
-		const packingCharges = Number(d.total_packing_charges ?? 0);
-		const rawCouponDiscount = Number(d.coupon_discount_total ?? 0);
-		const couponDiscount = (d.is_coupon_valid === 0) ? 0 : Math.max(0, Math.round(rawCouponDiscount));
-		const calcOrderTotal = Math.max(0, Math.round(itemSubtotal + deliveryFee + taxes + packingCharges - couponDiscount - referralCash));
-		const baseOrderTotal = (d.order_total !== undefined && Number(d.order_total) > 0) ? Math.max(0, Math.round(Number(d.order_total))) : calcOrderTotal;
-		const bill = result.success && (d.order_total !== undefined || d.delivery_charges !== undefined) ? {
-			itemTotal: itemSubtotal,
-			strikeOffItemTotal: itemTotalRow?.intermediateText || '',
-			deliveryFee,
-			isFreeDelivery,
-			deliveryLabel: rawDelivLabel,
-			deliveryStrikeOff,
-			taxes,
-			packingCharges,
-			couponDiscount,
-			referralCash,
-			couponApplied: couponDiscount > 0 ? String(d.coupon_applied || d.coupon_code || (bhimStatus === 'applied' ? 'NAVIUPINEW' : '')) : '',
-			orderTotal: baseOrderTotal,
-		} : null;
-		res.json({
-			...result,
-			bill,
-			autoAppliedCoupon,
-			bhimStatus,
-			bhimReason
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.get('/coupons', async (req, res) => {
-	try {
-		const {
-			restaurantId,
-			cartValue
-		} = req.query;
-		let {
-			lat,
-			lng
-		} = req.query;
-		const {
-			active,
-			tid,
-			token,
-			userId
-		} = await getActiveCreds(getTgUserId(req));
-		if (!lat || !lng) {
-			const selected = active?.addresses?.find((a) => a.id === active.selectedAddressId) || active?.addresses?.[0];
-			lat = selected?.lat || 25.2730006;
-			lng = selected?.lng || 82.9639115;
-		}
-		const swiggyRes = await SwiggyService.fetchCoupons(restaurantId || '889408', cartValue || 199, lat, lng, tid, token, userId);
-		res.json({
-			success: true,
-			coupons: swiggyRes.coupons || [],
-			data: swiggyRes.data,
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.post('/coupons/apply', async (req, res) => {
-	try {
-		const {
-			couponCode
-		} = req.body;
-		const code = (couponCode || '').trim().toUpperCase();
-		const {
-			tid,
-			token,
-			userId
-		} = await getActiveCreds(getTgUserId(req));
-		if (!code) {
-			return res.status(400).json({
-				success: false,
-				error: 'Enter a coupon code'
-			});
-		}
-		if (!tid) {
-			return res.status(400).json({
-				success: false,
-				error: 'Please login to an account first'
-			});
-		}
-		// Call live apply coupon endpoint (no static/fake fallback)
-		const swiggyRes = await SwiggyService.applyCoupon(code, tid, token, userId);
-		const d = swiggyRes.data?.data || {};
-		const isRejected = d.is_coupon_valid === 0;
-		const realDiscount = Math.max(0, Math.round(Number(d.coupon_discount_total || 0)));
-		if (swiggyRes.success && !isRejected && (realDiscount > 0 || d.is_coupon_applied || d.is_coupon_valid === 1)) {
-			const appliedCode = d.coupon_applied || d.coupon_code || code;
-			return res.json({
-				success: true,
-				coupon_code: appliedCode,
-				discount: realDiscount,
-				message: realDiscount > 0 ? `${appliedCode} applied successfully! Saved ₹${realDiscount} on your Toing order.` : `${appliedCode} applied successfully!`,
-			});
-		}
-		return res.json({
-			success: false,
-			error: d.coupon_error_message || swiggyRes.data?.statusMessage || swiggyRes.error?.statusMessage || 'Coupon not applicable on this account/order',
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.post('/coupons/remove', async (req, res) => {
-	try {
-		const {
-			couponCode
-		} = req.body;
-		const {
-			tid,
-			token,
-			userId
-		} = await getActiveCreds(getTgUserId(req));
-		if (tid && couponCode) {
-			try {
-				await SwiggyService.removeCoupon(couponCode, tid, token, userId);
-			} catch (e) {}
-		}
-		res.json({
-			success: true,
-			message: 'Coupon removed'
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-/* =========================================
-   5. ORDERS & CHECKOUT (DIRECT LIVE SWIGGY APIS)
-   ========================================= */
-router.get('/orders', async (req, res) => {
-	try {
-		const tgUserId = getTgUserId(req);
-		const {
-			active,
-			tid,
-			token
-		} = await getActiveCreds(tgUserId);
-		const liveOrdersList = [];
-		// 1. Fetch live orders from Swiggy account orders API (protobuf parsed)
-		if (tid || token) {
-			try {
-				const selAddr = active?.addresses?.find((a) => a.id === active.selectedAddressId) || active?.addresses?.[0];
-				const fallbackAddrStr = selAddr ? [selAddr.flat_no, selAddr.landmark, selAddr.address, selAddr.address_line1, selAddr.city].filter(Boolean).join(', ') : 'Delivery Address';
-				const oLat = selAddr?.lat || 25.6074;
-				const oLng = selAddr?.lng || 85.1587;
-				const sOrders = await SwiggyService.getOrders(10, tid, token, oLat, oLng);
-				const pastOrders = sOrders.orders || sOrders.data?.data?.orders || [];
-				for (const ord of pastOrders) {
-					liveOrdersList.push({
-						order_id: String(ord.order_id),
-						restaurant_name: ord.restaurant_name || 'Restaurant',
-						order_total: String(ord.order_total || '0'),
-						order_status: (ord.order_status || 'DELIVERED').toUpperCase(),
-						delivery_address: ord.delivery_address?.address || ord.delivery_address || fallbackAddrStr,
-						order_time: ord.order_time || 'Past Order',
-						items: (ord.items || ord.order_items || []).map((it) => ({
-							name: it.name,
-							quantity: it.quantity || 1,
-							cost: it.cost || (it.sub_total || it.item_total || it.final_price || 0) * 100,
-						})),
-					});
-				}
-			} catch (e) {}
-		}
-		// Combine confirmed session orders with live orders (skip unpaid PAYMENT_PENDING and >2hr expired orders)
-		const cutoff = Date.now() - TWO_HOURS_MS;
-		const curYear = new Date().getFullYear();
-		const freshLiveOrders = liveOrdersList.filter((o) => {
-			if (!o.order_time || o.order_time === 'Just now') return true;
-			let rawTime = String(o.order_time).trim();
-			// Swiggy returns "November 28, 6:02 PM" without a year — V8 Date.parse defaults missing year to 2001!
-			if (!/\b\d{4}\b/.test(rawTime)) {
-				rawTime = rawTime.replace(/,\s*/, `, ${curYear} `) + ' GMT+0530';
-			} else {
-				rawTime = rawTime.replace(' ', 'T') + (rawTime.includes('Z') || rawTime.includes('+') ? '' : '+05:30');
-			}
-			const ts = Date.parse(rawTime);
-			return isNaN(ts) || ts > cutoff;
-		});
-		const userOrders = getUserPlacedOrders(tgUserId).filter((o) => o.order_status !== 'PAYMENT_PENDING');
-		const seen = new Set(userOrders.map((o) => String(o.order_id)));
-		const allOrders = [...userOrders, ...freshLiveOrders.filter((o) => !seen.has(String(o.order_id)))];
-		res.json({
-			success: true,
-			data: {
-				data: {
-					orders: allOrders
-				}
-			}
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.get('/orders/:id', async (req, res) => {
-	try {
-		const tgUserId = getTgUserId(req);
-		const {
-			tid,
-			token
-		} = await getActiveCreds(tgUserId);
-		const foundSessionOrder = getUserPlacedOrders(tgUserId).find((o) => String(o.order_id) === String(req.params.id));
-		let liveOrder = null;
-		let trackData = null;
-		if (tid || token) {
-			try {
-				const sRes = await SwiggyService.getSingleOrder(req.params.id, tid, token);
-				liveOrder = sRes.data?.data?.orders?.[0] || sRes.data?.data || null;
-			} catch (e) {}
-			try {
-				const tRes = await SwiggyService.getTrackCard(req.params.id, tid, token);
-				trackData = tRes.data || null;
-			} catch (e) {}
-		}
-		const ofoToken = foundSessionOrder?.ofo_token || foundSessionOrder?.message_id || liveOrder?.user_flow_info?.flow_data?.message_id || liveOrder?.message_id || trackData?.user_flow_info?.flow_data?.message_id || trackData?.message_id || '';
-		const rawSavedTrackUrl = String(foundSessionOrder?.ofo_tracking_url || '').trim();
-		const ofoTrackingUrl = (rawSavedTrackUrl && !/\/track\/?$/i.test(rawSavedTrackUrl)) ? rawSavedTrackUrl : (ofoToken ? `https://www.swiggy.com/toing/ofo/track/${ofoToken}` : '');
-		res.json({
-			success: true,
-			order: foundSessionOrder || liveOrder || {
-				order_id: req.params.id
-			},
-			liveOrder,
-			trackData,
-			ofo_token: ofoToken,
-			ofo_tracking_url: ofoTrackingUrl,
-			tracking_url: ofoTrackingUrl,
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.post('/orders/place', async (req, res) => {
-	try {
-		const tgUserId = getTgUserId(req);
-		const {
-			items,
-			restaurantId,
-			restaurantName,
-			total,
-			address,
-			addressId: reqAddressId,
-			lat: reqLat,
-			lng: reqLng,
-			couponCode,
-			paymentMethod,
-			upiVpa,
-			cookingRequest
-		} = req.body;
-		const {
-			active,
-			tid,
-			token,
-			userId
-		} = await getActiveCreds(tgUserId);
-		if (!tid || !token) {
-			return res.status(401).json({
-				success: false,
-				error: 'Please login to an account first before placing a real order.',
-			});
-		}
-		const targetAddrId = String(reqAddressId || active?.selectedAddressId || '');
-		let selected = active?.addresses?.find((a) => String(a.id) === targetAddrId) || ((!reqLat || !reqLng) ? active?.addresses?.[0] : null);
-		// If JSON-imported account hasn't synced addresses yet, auto-fetch from Swiggy
-		if (!selected) {
-			try {
-				const swiggyAddrRes = await SwiggyService.getAddresses(tid, token, userId);
-				const swiggyAddrs = swiggyAddrRes?.addresses || [];
-				if (swiggyAddrs.length > 0) {
-					selected = swiggyAddrs.find((a) => String(a.id) === targetAddrId) || swiggyAddrs[0];
-					if (active?._id) {
-						await AccountRepo.updateAddresses(active._id, swiggyAddrs).catch(() => {});
-						await AccountRepo.setSelectedAddress(active._id, selected.id).catch(() => {});
-					}
-				}
-			} catch (e) {}
-		}
-		if (!selected && reqLat && reqLng) {
-			selected = {
-				id: targetAddrId,
-				lat: Number(reqLat),
-				lng: Number(reqLng),
-				address: address || 'Delivery Address',
-			};
-		}
-		if (!selected) {
-			return res.status(400).json({
-				success: false,
-				error: 'Please select a delivery address first.',
-			});
-		}
-		// Pre-check wallet balance (actual deduction happens ONLY after payment confirmation!)
-		const cfg = await SettingsRepo.get();
-		const currentFee = cfg.orderFee;
-		const currentMinDep = cfg.minDeposit;
-		if (currentFee > 0) {
-			const wallet = await WalletRepo.getWallet(tgUserId);
-			if (Number(wallet?.balance || 0) < currentFee) {
-				return res.status(402).json({
-					success: false,
-					code: 'INSUFFICIENT_WALLET_BALANCE',
-					error: `₹${currentFee} order fee required! Minimum ₹${currentMinDep} deposit needed in your wallet.`,
-				});
-			}
-		}
-		const lat = Number(reqLat || selected.lat || 25.6074);
-		const lng = Number(reqLng || selected.lng || 85.1587);
-		let addressId = String(selected.id || active?.selectedAddressId || '');
-		const deliveryAddress = address || [selected.flat_no, selected.address, selected.address_line1].filter(Boolean).join(', ') || 'Delivery Address';
-		// Ensure addressId is a real Swiggy address ID belonging to the active account
-		const isLocalAddrId = !addressId || /^(addr_|search_custom_|gps_current_)/i.test(addressId);
-		try {
-			const swiggyAddrRes = await SwiggyService.getAddresses(tid, token, userId);
-			const swiggyAddrs = Array.isArray(swiggyAddrRes?.addresses) ? swiggyAddrRes.addresses : [];
-			const existsOnAccount = !isLocalAddrId && swiggyAddrs.some((a) => String(a.id) === addressId);
-			if (!existsOnAccount) {
-				// Auto-register the exact selected address on the active Swiggy account (never swap to another nearby address)
-				const swAdd = await SwiggyService.addAddress({
-					name: selected.name || active?.userName || 'Customer',
-					phone: String(selected.phone || selected.mobile || active?.phone || '9999999999').replace(/\D/g, '').slice(-10) || '9999999999',
-					formatted_address: deliveryAddress,
-					address: selected.address || deliveryAddress,
-					flat_no: selected.flat_no || selected.address_line1 || selected.address || deliveryAddress,
-					address_line1: selected.address_line1 || selected.flat_no || selected.address || deliveryAddress,
-					address_line2: selected.address_line2 || selected.area || '',
-					area: selected.area || selected.address_line2 || selected.city || '',
-					locality: selected.locality || selected.area || selected.city || '',
-					landmark: selected.landmark || '',
-					city: selected.city || 'Patna',
-					pincode: selected.pincode || '',
-					lat: Number(lat),
-					lng: Number(lng),
-					tag: selected.tag || 'OTHER',
-					tagLabel: selected.name || selected.tag || 'OTHER',
-				}, tid, token, userId);
-				if (swAdd?.success && swAdd.addressId) {
-					addressId = String(swAdd.addressId);
-				} else {
-					return res.status(400).json({
-						success: false,
-						error: 'Could not register your selected delivery address on this account. Please re-select or re-add the address and try again.',
-					});
-				}
-			}
-		} catch (e) {}
-		// Step 1: Sync cart with Swiggy Payments (/api/v3/update-cart)
-		const cartPayload = {
-			address_nudge_check: false,
-			batch_opt_in: false,
-			user_flow_info: {},
-			cartLatLong: {
-				lat: Number(lat),
-				lng: Number(lng)
-			},
-			cart_saved_preferences: {
-				is_cutlery_opted: 'false',
-				is_free_cash_opted: 'true'
-			},
-			cutleryComments: String(cookingRequest || ''),
-			address_id: String(addressId),
-			restaurantId: String(restaurantId || ''),
-			couponCode: String(couponCode || ''),
-			cartItems: (items || []).map((i) => ({
-				menu_item_id: String(i.baseId || i.id),
-				quantity: Number(i.quantity || 1),
-				addons: (i.addons || []).map((a) => ({
-					choice_id: String(a.choice_id || a.id || ''),
-					group_id: String(a.group_id || ''),
-					name: String(a.name || ''),
-					price: Math.round(Number(a.price || 0) * 100),
-				})),
-				variants: (i.variants || []).map((v) => ({
-					group_id: String(v.group_id || ''),
-					isSelected: false,
-					name: String(v.name || ''),
-					variation_id: String(v.variation_id || v.id || ''),
-				})),
-				cost: Math.round(Number(i.price || 0) * 100),
-			})),
-		};
-		let updateRes = await SwiggyService.updateCart(cartPayload, tid, token, userId, {
-			lat,
-			lng,
-			addressId,
-		});
-		if (!updateRes.success || (updateRes.data && updateRes.data.statusCode && updateRes.data.statusCode !== 0)) {
-			return res.status(400).json({
-				success: false,
-				error: updateRes.data?.statusMessage || updateRes.error?.statusMessage || (typeof updateRes.error === 'string' ? updateRes.error : 'Swiggy cart sync failed.'),
-				details: updateRes.data || updateRes.error,
-			});
-		}
-		// Ensure Swiggy OFO flow (message_id token) is active; if old address had addressCategory !== 4, add an OFO address and re-sync cart
-		if (!updateRes.data?.data?.user_flow_info?.flow_data?.message_id) {
-			try {
-				const ofoAddrRes = await SwiggyService.addAddress({
-					lat,
-					lng,
-					name: selected.name || active?.userName || 'Customer',
-					phone: selected.mobile || selected.phone || active?.phone || '9999999999',
-					formatted_address: deliveryAddress,
-					flat_no: selected.flat_no || selected.address_line1 || 'House 1',
-					area: selected.area || selected.address_line2 || selected.city || 'India',
-					city: selected.city || 'Patna',
-					pincode: selected.pincode || '800001',
-					tagLabel: selected.name || 'Friends and Family',
-				}, tid, token, userId);
-				if (ofoAddrRes?.success && ofoAddrRes?.addressId) {
-					addressId = String(ofoAddrRes.addressId);
-					cartPayload.address_id = addressId;
-					const retryUpdate = await SwiggyService.updateCart(cartPayload, tid, token, userId, {
-						lat,
-						lng,
-						addressId
-					});
-					if (retryUpdate?.success && (!retryUpdate.data?.statusCode || retryUpdate.data.statusCode === 0)) {
-						updateRes = retryUpdate;
-					}
-				}
-			} catch (e) {}
-		}
-		const swiggyCartData = updateRes.data?.data || {};
-		let cartId = String(swiggyCartData.originalCartId || swiggyCartData.cartId || swiggyCartData.cart?.id || '');
-		let swiggyOrderTotal = Number(swiggyCartData.order_total ?? 0);
-		// Step 2: Apply coupon on Swiggy if provided (or BHIMNEW if eligible) and not yet discounted/applied
-		const effectiveCoupon = String(couponCode || swiggyCartData.coupon_applied || swiggyCartData.coupon_code || '').trim();
-		const isCouponAlreadyApplied = String(swiggyCartData.coupon_applied || swiggyCartData.coupon_code || '').toUpperCase() === effectiveCoupon.toUpperCase() && Number(swiggyCartData.coupon_discount_total || 0) > 0;
-		if (effectiveCoupon && !isCouponAlreadyApplied) {
-			const couponRes = await SwiggyService.applyCoupon(effectiveCoupon, tid, token, userId, {
-				lat,
-				lng,
-				addressId,
-			});
-			const cd = couponRes?.data?.data || {};
-			if (cd.originalCartId || cd.cartId) {
-				cartId = String(cd.originalCartId || cd.cartId);
-			}
-			if (cd.order_total !== undefined) {
-				swiggyOrderTotal = Number(cd.order_total);
-			}
-		}
-		// Step 2.5: Initialize payment session via get-payment-options (required by Swiggy before order/place)
-		const payOpts = await SwiggyService.getPaymentOptions(addressId, tid, token, userId, {
-			lat,
-			lng,
-			cartId,
-		});
-		const finalTxAmount = swiggyOrderTotal > 0 ? swiggyOrderTotal : (payOpts.paymentAmount > 0 ? Number(payOpts.paymentAmount) : total);
-		// Step 3: Place order on Swiggy Payments (/api/v3/order/place)
-		const placeRes = await SwiggyService.placeOrder({
-			paymentMethod: paymentMethod || 'UPIIntent',
-			upiVpa: upiVpa || '',
-			couponCode: effectiveCoupon || '',
-			transaction_amount: finalTxAmount,
-			addressId,
-			lat,
-			lng,
-			cookingRequest: cookingRequest || '',
-			cartId,
-			recipientName: selected.name || active?.userName || 'Customer',
-		}, tid, token, userId);
-		if (!placeRes.success || !placeRes.orderId) {
-			return res.status(400).json({
-				success: false,
-				error: placeRes.statusMessage || (typeof placeRes.error === 'string' ? placeRes.error : placeRes.error?.statusMessage) || 'Swiggy rejected order placement.',
-				details: placeRes.data || placeRes.error,
-			});
-		}
-		const updateOfoToken = updateRes?.data?.data?.user_flow_info?.flow_data?.message_id;
-		const placeOfoToken = placeRes.ofoToken || placeRes.data?.data?.order_data?.user_flow_info?.flow_data?.message_id || placeRes.data?.data?.user_flow_info?.flow_data?.message_id;
-		const finalOfoToken = placeOfoToken || updateOfoToken || '';
-		const finalTrackUrl = finalOfoToken ? `https://www.swiggy.com/toing/ofo/track/${finalOfoToken}` : '';
-		const newOrder = {
-			order_id: String(placeRes.orderId),
-			paas_id: String(placeRes.paasId || ''),
-			ofo_token: finalOfoToken,
-			ofo_tracking_url: finalTrackUrl,
-			tracking_url: finalTrackUrl,
-			restaurant_name: restaurantName || 'Toing Pro Restaurant',
-			order_total: String(placeRes.amount || total || '0'),
-			order_status: 'PAYMENT_PENDING',
-			delivery_address: deliveryAddress,
-			swiggy_address_id: String(addressId || ''),
-			receiver_name: selected.name || active?.userName || '',
-			receiver_phone: selected.mobile || active?.phone || '',
-			order_time: 'Just now',
-			createdAt: Date.now(),
-			payment_method: upiVpa ? 'UPI' : (paymentMethod || 'UPIIntent'),
-			items: (items || []).map((i) => ({
-				name: i.name,
-				quantity: i.quantity || 1,
-				cost: Math.round(Number(i.price || 0) * 100),
-			})),
-			coupon_applied: couponCode || '',
-		};
-		getUserPlacedOrders(tgUserId).unshift(newOrder);
-		const pmCheck = String(upiVpa ? 'UPI' : (paymentMethod || 'UPIIntent')).toUpperCase();
-		if (pmCheck === 'CASH' || pmCheck === 'COD') {
-			newOrder.order_status = 'CONFIRMED';
-			if (!chargedOrderIds.has(newOrder.order_id)) {
-				chargedOrderIds.add(newOrder.order_id);
-				await WalletRepo.deductOrderFee(tgUserId, currentFee, newOrder.order_id);
-			}
-			let addressDeleted = false;
-			if (newOrder.swiggy_address_id && !String(newOrder.swiggy_address_id).startsWith('addr_')) {
-				const delRes = await SwiggyService.deleteAddress(newOrder.swiggy_address_id, tid, token).catch(() => null);
-				addressDeleted = Boolean(delRes?.success);
-			}
-			sendOrderPlacedTelegram(tgUserId, newOrder.order_id, active, newOrder, addressDeleted);
-		}
-		res.json({
-			success: true,
-			order_id: newOrder.order_id,
-			paas_id: newOrder.paas_id,
-			ofo_token: newOrder.ofo_token,
-			ofo_tracking_url: newOrder.ofo_tracking_url,
-			tracking_url: newOrder.ofo_tracking_url,
-			amount: newOrder.order_total,
-			upi_uri: placeRes.upiUri || '',
-			payment_code: upiVpa ? 'UPI' : 'UPIIntent',
-			message: 'Order initiated! Complete UPI payment to confirm.',
-			order: newOrder,
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.post('/orders/confirm', async (req, res) => {
-	try {
-		const tgUserId = getTgUserId(req);
-		const {
-			orderId
-		} = req.body;
-		const {
-			active,
-			tid,
-			token,
-			userId
-		} = await getActiveCreds(tgUserId);
-		const result = await SwiggyService.confirmOrder(orderId, tid, token, userId);
-		if (result.success) {
-			if (!chargedOrderIds.has(String(orderId))) {
-				chargedOrderIds.add(String(orderId));
-				const cfg = await SettingsRepo.get();
-				await WalletRepo.deductOrderFee(tgUserId, cfg.orderFee, String(orderId));
-			}
-			const ord = getUserPlacedOrders(tgUserId).find((o) => String(o.order_id) === String(orderId));
-			if (ord) {
-				ord.order_status = 'CONFIRMED';
-				const confirmOfoToken = result.data?.data?.order_data?.user_flow_info?.flow_data?.message_id || result.data?.data?.user_flow_info?.flow_data?.message_id;
-				if (confirmOfoToken && !/^\d{14,18}$/.test(String(confirmOfoToken).trim())) {
-					ord.ofo_token = String(confirmOfoToken).trim();
-					ord.ofo_tracking_url = `https://www.swiggy.com/toing/ofo/track/${ord.ofo_token}`;
-					ord.tracking_url = ord.ofo_tracking_url;
-				}
-			}
-			let addressDeleted = false;
-			if (ord?.swiggy_address_id && !String(ord.swiggy_address_id).startsWith('addr_')) {
-				const delRes = await SwiggyService.deleteAddress(ord.swiggy_address_id, tid, token).catch(() => null);
-				addressDeleted = Boolean(delRes?.success);
-			}
-			sendOrderPlacedTelegram(tgUserId, orderId, active, ord || null, addressDeleted);
-		}
-		res.json(result);
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.get('/orders/vpa-status', async (req, res) => {
-	try {
-		const {
-			orderId,
-			paasId,
-			paymentCode
-		} = req.query;
-		const {
-			tid,
-			token,
-			userId
-		} = await getActiveCreds(getTgUserId(req));
-		const result = await SwiggyService.getVpaTxnStatus(paasId, paymentCode || 'UPIIntent', tid, token, userId);
-		if (result.status !== 'success' && orderId) {
-			try {
-				const sRes = await SwiggyService.getSingleOrder(orderId, tid, token);
-				const ord = sRes?.data?.data?.orders?.[0] || sRes?.data?.data || {};
-				const txnState = String(ord?.payment_info_v2?.payment_transactions?.[0]?.state || '').toUpperCase();
-				const paySt = String(ord?.payment_txn_status || '').toLowerCase();
-				const ordSt = String(ord?.order_status || '').toLowerCase();
-				if (txnState === 'STATE_SUCCESS' || paySt === 'success' || ['processing', 'confirmed', 'placed', 'delivered', 'picked_up', 'arrived'].includes(ordSt)) {
-					result.status = 'success';
-				} else if (txnState === 'STATE_FAILED' || txnState === 'FAILED' || paySt === 'failed' || paySt === 'failure' || ['failed', 'cancelled'].includes(ordSt)) {
-					result.status = 'failed';
-				}
-			} catch (e) {}
-		}
-		res.json(result);
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-/* =========================================
-   6. AUTOMATION TOOLS (DIRECT LIVE SWIGGY APIS)
-   ========================================= */
-router.post('/tools/claim-refer', async (req, res) => {
-	try {
-		const {
-			referralCode
-		} = req.body;
-		const {
-			tid,
-			token
-		} = await getActiveCreds(getTgUserId(req));
-		const result = await SwiggyService.claimReferral(referralCode, tid, token);
-		const revealTitle = result.data?.data?.reveal_data?.title;
-		if (result.success) {
-			return res.json({
-				success: true,
-				message: revealTitle || '₹50 Referral Bonus Claimed Successfully!',
-				data: result.data,
-			});
-		}
-		res.json({
-			success: false,
-			error: result.data?.statusMessage || result.error?.statusMessage || (typeof result.error === 'string' ? result.error : 'Referral claim not eligible on this account'),
-			data: result.data || result.error,
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.post('/tools/bulk-claim', async (req, res) => {
-	try {
-		const {
-			referralCode
-		} = req.body;
-		const accounts = await AccountRepo.getAll(getTgUserId(req));
-		const results = [];
-		let successCount = 0;
-		for (const acc of accounts) {
-			if (acc.tid && acc.token) {
-				try {
-					const resSwiggy = await SwiggyService.claimReferral(referralCode || '5G9P5Q', acc.tid, acc.token);
-					if (resSwiggy.success) successCount++;
-					results.push({
-						phone: acc.phone,
-						success: resSwiggy.success,
-						data: resSwiggy.data || resSwiggy.error
-					});
-				} catch (e) {
-					results.push({
-						phone: acc.phone,
-						success: false,
-						error: e.message
-					});
-				}
-			}
-		}
-		res.json({
-			success: true,
-			total: accounts.length,
-			claimed: successCount,
-			results,
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.post('/tools/bulk-order', async (req, res) => {
-	try {
-		const tgUserId = getTgUserId(req);
-		const {
-			restaurantName,
-			total
-		} = req.body;
-		const accounts = (await AccountRepo.getAll(tgUserId)).filter((a) => !a.isUsed);
-		const results = [];
-		for (const acc of accounts.slice(0, 10)) {
-			if (acc.tid && acc.token) {
-				const orderId = Math.floor(100000000 + Math.random() * 900000000);
-				results.push({
-					phone: acc.phone,
-					orderId,
-					success: true,
-					status: 'Placed',
-				});
-				await AccountRepo.toggleUsed(acc._id, tgUserId);
-			}
-		}
-		res.json({
-			success: true,
-			count: results.length,
-			orders: results,
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.post('/tools/scratch-card', async (req, res) => {
-	try {
-		const {
-			tid,
-			token
-		} = await getActiveCreds(getTgUserId(req));
-		const result = await SwiggyService.assignScratchCard(tid, token);
-		res.json({
-			success: true,
-			message: 'Scratch Card Unlocked Successfully!',
-			data: result.data || result,
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.post('/tools/track-card', async (req, res) => {
-	try {
-		const {
-			orderId
-		} = req.body;
-		const {
-			tid,
-			token
-		} = await getActiveCreds(getTgUserId(req));
-		const result = await SwiggyService.getTrackCard(orderId, tid, token);
-		res.json({
-			success: true,
-			track: {
-				orderId,
-				status: result.data?.data?.order_status || result.data?.statusMessage || 'Order status fetched',
-				estimatedDeliveryTime: result.data?.data?.eta || '20 mins',
-				liveData: result.data || result,
-			},
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-/* =========================================
-   7. WALLET & BHARATPE MERCHANT RECHARGE
-   ========================================= */
-router.get('/wallet', async (req, res) => {
-	try {
-		const tgUserId = getTgUserId(req);
-		const [wallet, transactions, cfg] = await Promise.all([
-			WalletRepo.getWallet(tgUserId),
-			WalletRepo.getTransactions(tgUserId, 20),
-			SettingsRepo.get(),
-		]);
-		res.json({
-			success: true,
-			balance: wallet.balance || 0,
-			minDeposit: cfg.minDeposit,
-			orderFee: cfg.orderFee,
-			isAdmin: isAdminUser(tgUserId),
-			transactions,
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.get('/admin/settings', async (req, res) => {
-	try {
-		const tgUserId = getTgUserId(req);
-		if (!isAdminUser(tgUserId)) {
-			return res.status(403).json({
-				success: false,
-				error: 'Admin access required'
-			});
-		}
-		const cfg = await SettingsRepo.get();
-		res.json({
-			success: true,
-			...cfg
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.post('/admin/settings', async (req, res) => {
-	try {
-		const tgUserId = getTgUserId(req);
-		if (!isAdminUser(tgUserId)) {
-			return res.status(403).json({
-				success: false,
-				error: 'Admin access required'
-			});
-		}
-		const {
-			orderFee,
-			minDeposit
-		} = req.body;
-		const updated = await SettingsRepo.update({
-			orderFee,
-			minDeposit
-		});
-		res.json({
-			success: true,
-			message: 'Settings updated!',
-			...updated
-		});
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.post('/admin/wallet/mass-credit', async (req, res) => {
-	try {
-		const tgUserId = getTgUserId(req);
-		if (!isAdminUser(tgUserId)) {
-			return res.status(403).json({
-				success: false,
-				error: 'Admin access required'
-			});
-		}
-		const amount = Math.round(Number(req.body.amount || 0) * 100) / 100;
-		if (amount <= 0 || isNaN(amount)) {
-			return res.status(400).json({
-				success: false,
-				error: 'Valid amount greater than 0 is required'
-			});
-		}
-		const reason = req.body.reason ? String(req.body.reason).trim() : `Admin Mass Credit (₹${amount})`;
-		const result = await WalletRepo.bulkCreditAllUsers(amount, reason);
-		res.json(result);
-	} catch (err) {
-		res.status(500).json({
-			success: false,
-			error: err.message
-		});
-	}
-});
-router.post('/wallet/recharge/init', async (req, res) => {
-	return res.status(403).json({
-		success: false,
-		error: 'Wallet deposits are only accepted via Telegram Bot. Please open the bot and tap 👛 Wallet → 💰 DEPOSIT.',
-	});
-});
-router.post('/wallet/recharge/verify', async (req, res) => {
-	return res.status(403).json({
-		success: false,
-		verified: false,
-		error: 'Wallet deposits are only accepted via Telegram Bot. Please open the bot and tap 👛 Wallet → 💰 DEPOSIT.',
-	});
-});
-// Safe external-browser UPI launcher for Telegram Mini App WebView
-router.get('/upi-launch', (req, res) => {
-	const rawUri = String(req.query.uri || '').trim();
-	if (!rawUri || !/^upi:\/\/pay\b/i.test(rawUri)) {
-		return res.status(400).send('Invalid UPI URI');
-	}
-	const queryPart = rawUri.replace(/^upi:\/\/pay\??/i, '');
-	const ua = String(req.headers['user-agent'] || '');
-	const isAndroid = /android/i.test(ua);
-	const makeAppHref = (pkg, iosScheme) => isAndroid ? `intent://pay?${queryPart}#Intent;scheme=upi;${pkg ? `package=${pkg};` : ''}end` : `${iosScheme}?${queryPart}`;
-	const defaultHref = makeAppHref('', 'upi://pay');
-	const gpayUri = makeAppHref('com.google.android.apps.nbu.paisa.user', 'tez://upi/pay');
-	const phonepeUri = makeAppHref('com.phonepe.app', 'phonepe://pay');
-	const paytmUri = makeAppHref('net.one97.paytm', 'paytmmp://pay');
-	const bhimUri = makeAppHref('in.org.npci.upiapp', 'bhim://upi/pay');
-	const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=210x210&margin=8&data=${encodeURIComponent(rawUri)}`;
-	res.setHeader('Content-Type', 'text/html; charset=utf-8');
-	res.send(`<!DOCTYPE html>
+				// Add Address Manually
+				router.post('/addresses/add-manual', async (req, res) => {
+								try {
+									const {
+										name,
+										phone,
+										addressLine1,
+										addressLine2,
+										city,
+										tag,
+										lat,
+										lng
+									} = req.body;
+									const active = await AccountRepo.getActive(getTgUserId(req));
+									if (!active) {
+										return res.status(400).json({
+											success: false,
+											error: 'No active account'
+										});
+									}
+									const targetCity = city || active.addresses?.[0]?.city || 'Patna';
+									let resolvedLat = parseFloat(lat) || null;
+									let resolvedLng = parseFloat(lng) || null;
+									if (!resolvedLat || !resolvedLng) {
+										const geo = await geocodeAddress([
+											[addressLine2, targetCity, 'India'].filter(Boolean).join(', '),
+											[addressLine1, addressLine2, targetCity, 'India'].filter(Boolean).join(', '),
+											[addressLine1, targetCity, 'India'].filter(Boolean).join(', '), `${targetCity}, India`,
+										]);
+										if (geo) {
+											resolvedLat = geo.lat;
+											resolvedLng = geo.lng;
+										}
+									}
+									const finalLat = resolvedLat || active.addresses?.[0]?.lat || 25.6074;
+									const finalLng = resolvedLng || active.addresses?.[0]?.lng || 85.1587;
+									let swiggyAddrId = '';
+									if (active.tid && active.token) {
+										const resolvedUid = active.userId || extractUserIdFromTid(active.tid);
+										const swAdd = await SwiggyService.addAddress({
+												const swAdd = await findOrAddSwiggyAddress({
+													name: name || active.userName || 'Delivery User',
+													phone: phone || active.phone,
+													formatted_address: [addressLine1, addressLine2, targetCity, 'India'].filter(Boolean).join(', '),
+													flat_no: addressLine1 || 'Manual Address',
+													address_line2: addressLine2 || '',
+													landmark: addressLine2 || '',
+													area: addressLine2 || targetCity,
+													city: targetCity,
+													lat: finalLat,
+													lng: finalLng,
+													tag: tag || 'OTHER',
+												}, active.tid, active.token, resolvedUid);
+												if (swAdd.success && swAdd.addressId) swiggyAddrId = swAdd.addressId;
+											}
+											const newAddress = {
+												id: swiggyAddrId || ('addr_' + Date.now()),
+												name: name || active.userName || 'Delivery User',
+												phone: phone || `+91 ${active.phone}`,
+												address_line1: addressLine1 || 'Manual Address',
+												address_line2: addressLine2 || '',
+												city: targetCity,
+												lat: finalLat,
+												lng: finalLng,
+												tag: tag || 'OTHER',
+												isAccountAddress: true,
+												addedAt: Date.now(),
+											}; await AccountRepo.addAddress(active._id, newAddress); await AccountRepo.setSelectedAddress(active._id, newAddress.id); await AccountRepo.syncUserAddress(getTgUserId(req), newAddress, true); res.json({
+												success: true,
+												message: 'Address created successfully!',
+												address: newAddress
+											});
+										}
+										catch (err) {
+											res.status(500).json({
+												success: false,
+												error: err.message
+											});
+										}
+									});
+								// Update Address
+								router.put('/addresses/:id', async (req, res) => {
+									try {
+										const {
+											name,
+											phone,
+											addressLine1,
+											addressLine2,
+											city,
+											tag,
+											lat,
+											lng
+										} = req.body;
+										const active = await AccountRepo.getActive(getTgUserId(req));
+										if (!active) {
+											return res.status(400).json({
+												success: false,
+												error: 'No active account'
+											});
+										}
+										const existing = (active.addresses || []).find((a) => String(a.id || a._id) === String(req.params.id));
+										const base = existing || {};
+										const targetCity = city || base.city || 'Patna';
+										const updatedFields = {
+											id: String(req.params.id || base.id || ('addr_' + Date.now())),
+											name: name || base.name || active.userName || 'Delivery User',
+											phone: phone || base.phone || base.mobile || `+91 ${active.phone}`,
+											mobile: phone || base.mobile || base.phone || active.phone,
+											address_line1: addressLine1 !== undefined ? addressLine1 : (base.address_line1 || base.flat_no || ''),
+											address_line2: addressLine2 !== undefined ? addressLine2 : (base.address_line2 || base.landmark || ''),
+											flat_no: addressLine1 !== undefined ? addressLine1 : (base.flat_no || ''),
+											landmark: addressLine2 !== undefined ? addressLine2 : (base.landmark || ''),
+											city: targetCity,
+											tag: tag || base.tag || 'HOME',
+										};
+										const reqLat = parseFloat(lat);
+										const reqLng = parseFloat(lng);
+										if (reqLat && reqLng) {
+											updatedFields.lat = reqLat;
+											updatedFields.lng = reqLng;
+										} else {
+											const geo = await geocodeAddress([
+												[updatedFields.address_line2, targetCity, 'India'].filter(Boolean).join(', '),
+												[updatedFields.address_line1, updatedFields.address_line2, targetCity, 'India'].filter(Boolean).join(', '),
+												[updatedFields.address_line1, targetCity, 'India'].filter(Boolean).join(', '), `${targetCity}, India`,
+											]);
+											if (geo) {
+												updatedFields.lat = geo.lat;
+												updatedFields.lng = geo.lng;
+											} else {
+												updatedFields.lat = base.lat || 25.6074;
+												updatedFields.lng = base.lng || 85.1587;
+											}
+										}
+										// Sync edited address to Swiggy so it gets a real Swiggy address_id (for cart delivery & order placement)
+										if (active.tid && active.token) {
+											const resolvedUid = active.userId || extractUserIdFromTid(active.tid);
+											const swAdd = await SwiggyService.addAddress({
+												name: updatedFields.name,
+												phone: updatedFields.mobile || updatedFields.phone,
+												formatted_address: [updatedFields.address_line1, updatedFields.address_line2, targetCity, 'India'].filter(Boolean).join(', '),
+												flat_no: updatedFields.flat_no || updatedFields.address_line1,
+												address_line2: updatedFields.address_line2,
+												landmark: updatedFields.landmark,
+												area: updatedFields.address_line2 || targetCity,
+												city: targetCity,
+												lat: updatedFields.lat,
+												lng: updatedFields.lng,
+												tag: updatedFields.tag,
+											}, active.tid, active.token, resolvedUid);
+											if (swAdd.success && swAdd.addressId) {
+												updatedFields.id = swAdd.addressId;
+											}
+										}
+										if (existing) {
+											await AccountRepo.updateAddress(active._id, req.params.id, updatedFields);
+											if (String(active.selectedAddressId) === String(req.params.id) && updatedFields.id !== req.params.id) {
+												await AccountRepo.setSelectedAddress(active._id, updatedFields.id);
+											}
+										} else {
+											await AccountRepo.addAddress(active._id, updatedFields);
+											await AccountRepo.setSelectedAddress(active._id, updatedFields.id);
+										}
+										await AccountRepo.updateUserAddress(getTgUserId(req), req.params.id, updatedFields);
+										res.json({
+											success: true,
+											message: 'Address updated successfully!',
+											address: {
+												...base,
+												...updatedFields
+											}
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								// Delete Address
+								router.delete('/addresses/:id', async (req, res) => {
+									try {
+										const tgUserId = getTgUserId(req);
+										await AccountRepo.deleteUserAddress(tgUserId, req.params.id);
+										const active = await AccountRepo.getActive(tgUserId);
+										if (active) {
+											await AccountRepo.deleteAddress(active._id, req.params.id);
+											if (active.tid && active.token && !String(req.params.id).startsWith('addr_')) {
+												await Promise.race([
+													SwiggyService.deleteAddress(req.params.id, active.tid, active.token).catch(() => {}),
+													new Promise((r) => setTimeout(r, 2500))
+												]);
+											}
+										}
+										res.json({
+											success: true,
+											message: 'Address deleted'
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								/* =========================================
+								   3. SEARCH & MENU (DIRECT LIVE SWIGGY APIS)
+								   ========================================= */
+								const browseCache = new Map();
+								const BROWSE_CACHE_TTL_MS = 45000;
+								const getBrowseCache = (key) => {
+									const hit = browseCache.get(key);
+									if (!hit) return null;
+									if (Date.now() - hit.ts > BROWSE_CACHE_TTL_MS) {
+										browseCache.delete(key);
+										return null;
+									}
+									return hit.val;
+								};
+								const setBrowseCache = (key, val) => {
+									if (browseCache.size >= 120) {
+										const oldest = browseCache.keys().next().value;
+										if (oldest) browseCache.delete(oldest);
+									}
+									browseCache.set(key, {
+										ts: Date.now(),
+										val
+									});
+								};
+								router.post('/search', async (req, res) => {
+									try {
+										const {
+											query
+										} = req.body;
+										let {
+											lat,
+											lng,
+											city
+										} = req.body;
+										const {
+											active,
+											tid,
+											token
+										} = await getActiveCreds(getTgUserId(req));
+										const selected = active?.addresses?.find((a) => a.id === active.selectedAddressId) || active?.addresses?.[0];
+										// Use Selected Address lat & lng dynamically; require an address if none selected
+										if (!lat || !lng) {
+											lat = selected?.lat;
+											lng = selected?.lng;
+										}
+										if (!lat || !lng) {
+											return res.json({
+												success: false,
+												error: 'Please select a delivery address first.',
+												count: 0,
+												openNowCount: 0,
+												restaurants: [],
+											});
+										}
+										if (!city) {
+											city = selected?.city || '';
+										}
+										const searchQuery = query || 'Pizza';
+										const searchKey = `search:${Number(lat).toFixed(4)},${Number(lng).toFixed(4)}:${String(searchQuery).trim().toLowerCase()}`;
+										let restaurants = getBrowseCache(searchKey);
+										if (!restaurants) {
+											const swiggyResult = await SwiggyService.searchRestaurants(searchQuery, lat, lng, tid, token, city);
+											restaurants = swiggyResult.restaurants || [];
+											if (restaurants.length > 0) setBrowseCache(searchKey, restaurants);
+										}
+										res.json({
+											success: true,
+											query: searchQuery,
+											count: restaurants.length,
+											openNowCount: restaurants.filter((r) => r.isOpen).length,
+											restaurants,
+											deliveringTo: {
+												lat,
+												lng,
+												city,
+												addressId: active?.selectedAddressId || selected?.id || '',
+											},
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.get('/menu/:restaurantId', async (req, res) => {
+									try {
+										const {
+											restaurantId
+										} = req.params;
+										let {
+											lat,
+											lng,
+											areaName
+										} = req.query;
+										const {
+											active,
+											tid,
+											token
+										} = await getActiveCreds(getTgUserId(req));
+										const selected = active?.addresses?.find((a) => a.id === active.selectedAddressId) || active?.addresses?.[0];
+										if (!lat || !lng) {
+											lat = selected?.lat || 25.6074;
+											lng = selected?.lng || 85.1587;
+										}
+										const defaultCity = selected?.city || 'Patna';
+										const menuKey = `menuv2:${restaurantId}:${Number(lat).toFixed(4)},${Number(lng).toFixed(4)}`;
+										let cachedMenu = getBrowseCache(menuKey);
+										if (!cachedMenu) {
+											const swiggyResult = await SwiggyService.getMenu(restaurantId, lat, lng, tid, token);
+											cachedMenu = {
+												items: swiggyResult.items || [],
+												outlets: swiggyResult.outlets || [],
+											};
+											if (cachedMenu.items.length > 0) setBrowseCache(menuKey, cachedMenu);
+										}
+										res.json({
+											success: true,
+											restaurant: {
+												id: restaurantId,
+												name: req.query.name || '',
+												areaName: areaName || defaultCity,
+												avgRating: req.query.avgRating || '4.1',
+												deliveryTime: req.query.deliveryTime || '25-30 mins',
+												distance: req.query.distance || '2.1 KM',
+												cuisines: req.query.cuisines || '',
+												imageUrl: req.query.imageUrl || '',
+											},
+											items: cachedMenu.items,
+											outlets: cachedMenu.outlets || [],
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								/* =========================================
+								   4. CART & COUPONS (DIRECT LIVE SWIGGY APIS)
+								   ========================================= */
+								router.get('/payment-options', async (req, res) => {
+									try {
+										const {
+											active,
+											tid,
+											token,
+											userId
+										} = await getActiveCreds(getTgUserId(req));
+										if (!tid || !token) {
+											return res.json({
+												success: false,
+												error: 'Login required to fetch payment options',
+												groups: []
+											});
+										}
+										const selected = active?.addresses?.find((a) => a.id === active.selectedAddressId) || active?.addresses?.[0];
+										const addressId = req.query.addressId || selected?.id || '';
+										const result = await SwiggyService.getPaymentOptions(addressId, tid, token, userId);
+										res.json(result);
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message,
+											groups: []
+										});
+									}
+								});
+								router.post('/cart/update', async (req, res) => {
+									try {
+										const {
+											active,
+											tid,
+											token,
+											userId
+										} = await getActiveCreds(getTgUserId(req));
+										let cartPayload = req.body;
+										if (!cartPayload.cartItems && Array.isArray(req.body.items)) {
+											const selected = active?.addresses?.find((a) => a.id === active.selectedAddressId) || active?.addresses?.[0] || {};
+											const lat = Number(req.body.lat || selected.lat || 25.6074);
+											const lng = Number(req.body.lng || selected.lng || 85.1587);
+											const rawAddrId = String(req.body.addressId || selected.id || active?.selectedAddressId || '');
+											const addressId = rawAddrId.startsWith('addr_') ? '' : rawAddrId;
+											const reqItemsSub = Array.isArray(req.body.items) ? req.body.items.reduce((s, i) => s + Number(i.price || 0) * Number(i.quantity || 1), 0) : 0;
+											const initialCoupon = String(req.body.couponCode || (req.body.autoApplyBhim !== false && reqItemsSub >= 99 ? 'NAVIUPINEW' : ''));
+											cartPayload = {
+												address_nudge_check: false,
+												batch_opt_in: false,
+												first_time_user: true,
+												cart_type: 'REGULAR',
+												selected_sla_option: 'STANDARD',
+												customer_selected_sla_option: '',
+												delivery_type_opt_in: false,
+												cart_journey_ctx: {
+													cart_category_type: '',
+													cart_initialization_source: '',
+													request_contexts: []
+												},
+												cartLatLong: {
+													lat,
+													lng
+												},
+												cart_saved_preferences: {
+													is_cutlery_opted: 'false',
+													is_free_cash_opted: 'true'
+												},
+												cutleryComments: String(req.body.cookingRequest || ''),
+												address_id: addressId,
+												restaurantId: String(req.body.restaurantId || ''),
+												parent_restaurant_id: String(req.body.restaurantId || ''),
+												restaurantName: String(req.body.restaurantName || ''),
+												couponCode: initialCoupon,
+												cartItems: req.body.items.map((i) => ({
+													menu_item_id: String(i.baseId || i.id),
+													quantity: Number(i.quantity || 1),
+													addons: (i.addons || []).map((a) => ({
+														choice_id: String(a.choice_id || a.id || ''),
+														group_id: String(a.group_id || ''),
+														name: String(a.name || ''),
+														price: Math.round(Number(a.price || 0) * 100),
+													})),
+													variants: (i.variants || []).map((v) => ({
+														group_id: String(v.group_id || ''),
+														isSelected: false,
+														name: String(v.name || ''),
+														variation_id: String(v.variation_id || v.id || ''),
+													})),
+													cost: Math.round(Number(i.price || 0) * 100),
+												})),
+											};
+										}
+										let result = await SwiggyService.updateCart(cartPayload, tid, token, userId);
+										if ((!result.success || !result.data?.data) && cartPayload.couponCode && typeof result.error === 'string' && /<!doctype|<html|<meta/i.test(result.error)) {
+											// Retry once without couponCode if Swiggy returned a GenericError HTML page
+											cartPayload.couponCode = '';
+											result = await SwiggyService.updateCart(cartPayload, tid, token, userId);
+										}
+										if (!result.success || !result.data?.data || (result.data?.statusCode && result.data.statusCode !== 0)) {
+											const rawErr = result.data?.statusMessage || result.data?.titleMessage || (typeof result.error === 'string' ? result.error : 'Could not update cart on Swiggy');
+											const isHtmlErr = typeof rawErr === 'string' && /<!doctype|<html|<meta|<script/i.test(rawErr);
+											const errMsg = isHtmlErr ? 'Swiggy server busy — please tap Refresh (🔄) to retry.' : String(rawErr).slice(0, 160);
+											return res.json({
+												success: false,
+												error: errMsg,
+												errorCodes: result.data?.errorCodes || [],
+												data: isHtmlErr ? null : (result.data || null),
+												bill: null,
+											});
+										}
+										let d = result.data.data;
+										let autoAppliedCoupon = null;
+										let bhimStatus = '';
+										let bhimReason = '';
+										const extractReferralCash = (cartData) => {
+											if (!cartData) return 0;
+											const row = (cartData.rendering_details || []).find((r) => {
+												const k = String(r.key || '').toLowerCase();
+												const txt = String(r.display_text || '').toLowerCase();
+												return k === 'offercashreward' || k.includes('freecash') || k.includes('free_cash') || k.includes('food_coin') || /free\s*cash|food\s*coin|offer\s*cash/i.test(txt);
+											});
+											const rowVal = row ? Number(String(row.value ?? row.intermediateText ?? 0).replace(/[^\d.-]/g, '')) : 0;
+											return Math.abs(Math.round(rowVal || Number(cartData.swiggy_money || cartData.free_cash_applied || cartData.offer_cash_reward || cartData.trade_discount_reward_amount || 0)));
+										};
+										const reqItemsSubtotalForBhim = Array.isArray(req.body.items) ? req.body.items.reduce((s, i) => s + Number(i.price || 0) * Number(i.quantity || 1), 0) : 0;
+										const itemTotalForBhim = Math.max(Number(d.cart_subtotal ?? d.item_total ?? 0), reqItemsSubtotalForBhim);
+										const appliedCouponRaw = String(d.coupon_applied || d.coupon_code || '').toUpperCase();
+										const initialCouponDisc = Number(d.coupon_discount_total || 0);
+										const isInitialCouponValid = initialCouponDisc > 0 && d.is_coupon_valid !== 0;
+										if (appliedCouponRaw === 'NAVIUPINEW' && isInitialCouponValid) {
+											bhimStatus = 'applied';
+											if (!req.body.couponCode) {
+												autoAppliedCoupon = {
+													code: 'NAVIUPINEW',
+													discount: initialCouponDisc,
+												};
+											}
+										} else if (appliedCouponRaw === 'NAVIUPINEW' && (d.is_coupon_valid === 0 || initialCouponDisc === 0)) {
+											// Swiggy rejected NAVIUPINEW on this cart/account — do NOT fake-apply it
+											bhimStatus = itemTotalForBhim >= 99 ? 'off' : 'need_99';
+											bhimReason = d.coupon_error_message || 'NAVIUPINEW ₹30 not available on this order';
+										} else if (result.success && tid && req.body.autoApplyBhim !== false && !req.body.couponCode && !d.coupon_applied && !d.is_coupon_applied) {
+											if (itemTotalForBhim >= 99) {
+												try {
+													const bhimRes = await SwiggyService.applyCoupon('NAVIUPINEW', tid, token, userId, {
+														lat: cartPayload?.cartLatLong?.lat,
+														lng: cartPayload?.cartLatLong?.lng,
+														addressId: cartPayload?.address_id,
+													});
+													const d2 = bhimRes?.data?.data || {};
+													const d2Disc = Number(d2.coupon_discount_total || 0);
+													if (bhimRes.success && d2Disc > 0 && d2.is_coupon_valid !== 0) {
+														d = d2;
+														result.data = bhimRes.data;
+														bhimStatus = 'applied';
+														autoAppliedCoupon = {
+															code: d2.coupon_applied || d2.coupon_code || 'NAVIUPINEW',
+															discount: d2Disc,
+														};
+													} else {
+														bhimStatus = 'off';
+														bhimReason = d2.coupon_error_message || bhimRes?.data?.statusMessage || bhimRes?.error?.statusMessage || 'NAVIUPINEW ₹30 not available on this account';
+													}
+												} catch (e) {
+													bhimStatus = 'off';
+												}
+											} else {
+												bhimStatus = 'need_99';
+											}
+										}
+										const reqItemsSubtotal = Array.isArray(req.body.items) ? req.body.items.reduce((s, i) => s + Number(i.price || 0) * Number(i.quantity || 1), 0) : 0;
+										const rawSwiggySubtotal = Number(d.cart_subtotal ?? d.item_total ?? reqItemsSubtotal);
+										const referralCash = extractReferralCash(d);
+										const itemSubtotal = (referralCash > 0 && reqItemsSubtotal > rawSwiggySubtotal && Math.abs((reqItemsSubtotal - referralCash) - rawSwiggySubtotal) <= 2) ? reqItemsSubtotal : rawSwiggySubtotal;
+										// Check if Swiggy genuinely unlocks Free Delivery for this restaurant/location:
+										// 1. Swiggy appliedTradeCampaignHeaders has FREE_DELIVERY
+										// 2. Swiggy fullCouponLessFreeDeliveryApplied is true
+										// 3. Swiggy offerPresentationInfo has deliveryFeeSavingsInfo (e.g. "₹25 saved with free delivery")
+										// 4. Rendering details has key 'free_non_super_delivery_exclusive' or value 'FREE'
+										const hasFreeDeliveryCampaign = (d.appliedTradeCampaignHeaders || []).some(
+											(c) => c.discountType === 'FREE_DELIVERY' || c.shareType === 'FREE_DELIVERY') || Boolean(d.fullCouponLessFreeDeliveryApplied) || Boolean(d.offerPresentationInfo?.deliveryFeeSavingsInfo);
+										const deliveryRow = (d.rendering_details || []).find(
+											(r) => ['free_non_super_delivery_exclusive', 'positive_delivery_charges_exclusive', 'delivery_charges', 'delivery_fee'].includes(String(r.key || '')) || /delivery fee/i.test(String(r.display_text || '')));
+										const rawDelivLabel = String(deliveryRow?.display_text || '').replace(/^"+|"+$/g, '').trim() || 'Delivery Fee';
+										const itemTotalRow = (d.rendering_details || []).find((r) => r.key === 'item_total');
+										const rawDeliveryFee = Number(d.delivery_charges ?? 0);
+										const isFreeDelivery = hasFreeDeliveryCampaign || deliveryRow?.key === 'free_non_super_delivery_exclusive' || String(deliveryRow?.value || '').toUpperCase() === 'FREE' || rawDeliveryFee === 0;
+										const deliveryFee = isFreeDelivery ? 0 : rawDeliveryFee;
+										const deliveryStrikeOff = deliveryRow?.intermediateText || d.deliveryChargeStrikeOffAmount || (rawDeliveryFee > 0 ? String(rawDeliveryFee) : '25');
+										const taxes = Number(d.total_tax ?? d.taxes?.GST ?? 0);
+										const packingCharges = Number(d.total_packing_charges ?? 0);
+										const rawCouponDiscount = Number(d.coupon_discount_total ?? 0);
+										const couponDiscount = (d.is_coupon_valid === 0) ? 0 : Math.max(0, Math.round(rawCouponDiscount));
+										const calcOrderTotal = Math.max(0, Math.round(itemSubtotal + deliveryFee + taxes + packingCharges - couponDiscount - referralCash));
+										const baseOrderTotal = (d.order_total !== undefined && Number(d.order_total) > 0) ? Math.max(0, Math.round(Number(d.order_total))) : calcOrderTotal;
+										const bill = result.success && (d.order_total !== undefined || d.delivery_charges !== undefined) ? {
+											itemTotal: itemSubtotal,
+											strikeOffItemTotal: itemTotalRow?.intermediateText || '',
+											deliveryFee,
+											isFreeDelivery,
+											deliveryLabel: rawDelivLabel,
+											deliveryStrikeOff,
+											taxes,
+											packingCharges,
+											couponDiscount,
+											referralCash,
+											couponApplied: couponDiscount > 0 ? String(d.coupon_applied || d.coupon_code || (bhimStatus === 'applied' ? 'NAVIUPINEW' : '')) : '',
+											orderTotal: baseOrderTotal,
+										} : null;
+										res.json({
+											...result,
+											bill,
+											autoAppliedCoupon,
+											bhimStatus,
+											bhimReason
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.get('/coupons', async (req, res) => {
+									try {
+										const {
+											restaurantId,
+											cartValue
+										} = req.query;
+										let {
+											lat,
+											lng
+										} = req.query;
+										const {
+											active,
+											tid,
+											token,
+											userId
+										} = await getActiveCreds(getTgUserId(req));
+										if (!lat || !lng) {
+											const selected = active?.addresses?.find((a) => a.id === active.selectedAddressId) || active?.addresses?.[0];
+											lat = selected?.lat || 25.2730006;
+											lng = selected?.lng || 82.9639115;
+										}
+										const swiggyRes = await SwiggyService.fetchCoupons(restaurantId || '889408', cartValue || 199, lat, lng, tid, token, userId);
+										res.json({
+											success: true,
+											coupons: swiggyRes.coupons || [],
+											data: swiggyRes.data,
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.post('/coupons/apply', async (req, res) => {
+									try {
+										const {
+											couponCode
+										} = req.body;
+										const code = (couponCode || '').trim().toUpperCase();
+										const {
+											tid,
+											token,
+											userId
+										} = await getActiveCreds(getTgUserId(req));
+										if (!code) {
+											return res.status(400).json({
+												success: false,
+												error: 'Enter a coupon code'
+											});
+										}
+										if (!tid) {
+											return res.status(400).json({
+												success: false,
+												error: 'Please login to an account first'
+											});
+										}
+										// Call live apply coupon endpoint (no static/fake fallback)
+										const swiggyRes = await SwiggyService.applyCoupon(code, tid, token, userId);
+										const d = swiggyRes.data?.data || {};
+										const isRejected = d.is_coupon_valid === 0;
+										const realDiscount = Math.max(0, Math.round(Number(d.coupon_discount_total || 0)));
+										if (swiggyRes.success && !isRejected && (realDiscount > 0 || d.is_coupon_applied || d.is_coupon_valid === 1)) {
+											const appliedCode = d.coupon_applied || d.coupon_code || code;
+											return res.json({
+												success: true,
+												coupon_code: appliedCode,
+												discount: realDiscount,
+												message: realDiscount > 0 ? `${appliedCode} applied successfully! Saved ₹${realDiscount} on your Toing order.` : `${appliedCode} applied successfully!`,
+											});
+										}
+										return res.json({
+											success: false,
+											error: d.coupon_error_message || swiggyRes.data?.statusMessage || swiggyRes.error?.statusMessage || 'Coupon not applicable on this account/order',
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.post('/coupons/remove', async (req, res) => {
+									try {
+										const {
+											couponCode
+										} = req.body;
+										const {
+											tid,
+											token,
+											userId
+										} = await getActiveCreds(getTgUserId(req));
+										if (tid && couponCode) {
+											try {
+												await SwiggyService.removeCoupon(couponCode, tid, token, userId);
+											} catch (e) {}
+										}
+										res.json({
+											success: true,
+											message: 'Coupon removed'
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								/* =========================================
+								   5. ORDERS & CHECKOUT (DIRECT LIVE SWIGGY APIS)
+								   ========================================= */
+								router.get('/orders', async (req, res) => {
+									try {
+										const tgUserId = getTgUserId(req);
+										const {
+											active,
+											tid,
+											token
+										} = await getActiveCreds(tgUserId);
+										const liveOrdersList = [];
+										// 1. Fetch live orders from Swiggy account orders API (protobuf parsed)
+										if (tid || token) {
+											try {
+												const selAddr = active?.addresses?.find((a) => a.id === active.selectedAddressId) || active?.addresses?.[0];
+												const fallbackAddrStr = selAddr ? [selAddr.flat_no, selAddr.landmark, selAddr.address, selAddr.address_line1, selAddr.city].filter(Boolean).join(', ') : 'Delivery Address';
+												const oLat = selAddr?.lat || 25.6074;
+												const oLng = selAddr?.lng || 85.1587;
+												const sOrders = await SwiggyService.getOrders(10, tid, token, oLat, oLng);
+												const pastOrders = sOrders.orders || sOrders.data?.data?.orders || [];
+												for (const ord of pastOrders) {
+													liveOrdersList.push({
+														order_id: String(ord.order_id),
+														restaurant_name: ord.restaurant_name || 'Restaurant',
+														order_total: String(ord.order_total || '0'),
+														order_status: (ord.order_status || 'DELIVERED').toUpperCase(),
+														delivery_address: ord.delivery_address?.address || ord.delivery_address || fallbackAddrStr,
+														order_time: ord.order_time || 'Past Order',
+														items: (ord.items || ord.order_items || []).map((it) => ({
+															name: it.name,
+															quantity: it.quantity || 1,
+															cost: it.cost || (it.sub_total || it.item_total || it.final_price || 0) * 100,
+														})),
+													});
+												}
+											} catch (e) {}
+										}
+										// Combine confirmed session orders with live orders (skip unpaid PAYMENT_PENDING and >2hr expired orders)
+										const cutoff = Date.now() - TWO_HOURS_MS;
+										const curYear = new Date().getFullYear();
+										const freshLiveOrders = liveOrdersList.filter((o) => {
+											if (!o.order_time || o.order_time === 'Just now') return true;
+											let rawTime = String(o.order_time).trim();
+											// Swiggy returns "November 28, 6:02 PM" without a year — V8 Date.parse defaults missing year to 2001!
+											if (!/\b\d{4}\b/.test(rawTime)) {
+												rawTime = rawTime.replace(/,\s*/, `, ${curYear} `) + ' GMT+0530';
+											} else {
+												rawTime = rawTime.replace(' ', 'T') + (rawTime.includes('Z') || rawTime.includes('+') ? '' : '+05:30');
+											}
+											const ts = Date.parse(rawTime);
+											return isNaN(ts) || ts > cutoff;
+										});
+										const userOrders = getUserPlacedOrders(tgUserId).filter((o) => o.order_status !== 'PAYMENT_PENDING');
+										const seen = new Set(userOrders.map((o) => String(o.order_id)));
+										const allOrders = [...userOrders, ...freshLiveOrders.filter((o) => !seen.has(String(o.order_id)))];
+										res.json({
+											success: true,
+											data: {
+												data: {
+													orders: allOrders
+												}
+											}
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.get('/orders/:id', async (req, res) => {
+									try {
+										const tgUserId = getTgUserId(req);
+										const {
+											tid,
+											token
+										} = await getActiveCreds(tgUserId);
+										const foundSessionOrder = getUserPlacedOrders(tgUserId).find((o) => String(o.order_id) === String(req.params.id));
+										let liveOrder = null;
+										let trackData = null;
+										if (tid || token) {
+											try {
+												const sRes = await SwiggyService.getSingleOrder(req.params.id, tid, token);
+												liveOrder = sRes.data?.data?.orders?.[0] || sRes.data?.data || null;
+											} catch (e) {}
+											try {
+												const tRes = await SwiggyService.getTrackCard(req.params.id, tid, token);
+												trackData = tRes.data || null;
+											} catch (e) {}
+										}
+										const ofoToken = foundSessionOrder?.ofo_token || foundSessionOrder?.message_id || liveOrder?.user_flow_info?.flow_data?.message_id || liveOrder?.message_id || trackData?.user_flow_info?.flow_data?.message_id || trackData?.message_id || '';
+										const rawSavedTrackUrl = String(foundSessionOrder?.ofo_tracking_url || '').trim();
+										const ofoTrackingUrl = (rawSavedTrackUrl && !/\/track\/?$/i.test(rawSavedTrackUrl)) ? rawSavedTrackUrl : (ofoToken ? `https://www.swiggy.com/toing/ofo/track/${ofoToken}` : '');
+										res.json({
+											success: true,
+											order: foundSessionOrder || liveOrder || {
+												order_id: req.params.id
+											},
+											liveOrder,
+											trackData,
+											ofo_token: ofoToken,
+											ofo_tracking_url: ofoTrackingUrl,
+											tracking_url: ofoTrackingUrl,
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.post('/orders/place', async (req, res) => {
+									try {
+										const tgUserId = getTgUserId(req);
+										const {
+											items,
+											restaurantId,
+											restaurantName,
+											total,
+											address,
+											addressId: reqAddressId,
+											lat: reqLat,
+											lng: reqLng,
+											couponCode,
+											paymentMethod,
+											upiVpa,
+											cookingRequest
+										} = req.body;
+										const {
+											active,
+											tid,
+											token,
+											userId
+										} = await getActiveCreds(tgUserId);
+										if (!tid || !token) {
+											return res.status(401).json({
+												success: false,
+												error: 'Please login to an account first before placing a real order.',
+											});
+										}
+										const targetAddrId = String(reqAddressId || active?.selectedAddressId || '');
+										let selected = active?.addresses?.find((a) => String(a.id) === targetAddrId) || ((!reqLat || !reqLng) ? active?.addresses?.[0] : null);
+										// If JSON-imported account hasn't synced addresses yet, auto-fetch from Swiggy
+										if (!selected) {
+											try {
+												const swiggyAddrRes = await SwiggyService.getAddresses(tid, token, userId);
+												const swiggyAddrs = swiggyAddrRes?.addresses || [];
+												if (swiggyAddrs.length > 0) {
+													selected = swiggyAddrs.find((a) => String(a.id) === targetAddrId) || swiggyAddrs[0];
+													if (active?._id) {
+														await AccountRepo.updateAddresses(active._id, swiggyAddrs).catch(() => {});
+														await AccountRepo.setSelectedAddress(active._id, selected.id).catch(() => {});
+													}
+												}
+											} catch (e) {}
+										}
+										if (!selected && reqLat && reqLng) {
+											selected = {
+												id: targetAddrId,
+												lat: Number(reqLat),
+												lng: Number(reqLng),
+												address: address || 'Delivery Address',
+											};
+										}
+										if (!selected) {
+											return res.status(400).json({
+												success: false,
+												error: 'Please select a delivery address first.',
+											});
+										}
+										// Pre-check wallet balance (actual deduction happens ONLY after payment confirmation!)
+										const cfg = await SettingsRepo.get();
+										const currentFee = cfg.orderFee;
+										const currentMinDep = cfg.minDeposit;
+										if (currentFee > 0) {
+											const wallet = await WalletRepo.getWallet(tgUserId);
+											if (Number(wallet?.balance || 0) < currentFee) {
+												return res.status(402).json({
+													success: false,
+													code: 'INSUFFICIENT_WALLET_BALANCE',
+													error: `₹${currentFee} order fee required! Minimum ₹${currentMinDep} deposit needed in your wallet.`,
+												});
+											}
+										}
+										const lat = Number(reqLat || selected.lat || 25.6074);
+										const lng = Number(reqLng || selected.lng || 85.1587);
+										let addressId = String(selected.id || active?.selectedAddressId || '');
+										const deliveryAddress = address || [selected.flat_no, selected.address, selected.address_line1].filter(Boolean).join(', ') || 'Delivery Address';
+										// Ensure addressId is a real Swiggy address ID belonging to the active account
+										const isLocalAddrId = !addressId || /^(addr_|search_custom_|gps_current_)/i.test(addressId);
+										// Ensure addressId is a real Swiggy address ID belonging to the active account (reuse if already present)
+										try {
+											const swiggyAddrRes = await SwiggyService.getAddresses(tid, token, userId);
+											const swiggyAddrs = Array.isArray(swiggyAddrRes?.addresses) ? swiggyAddrRes.addresses : [];
+											const existsOnAccount = !isLocalAddrId && swiggyAddrs.some((a) => String(a.id) === addressId);
+											if (!existsOnAccount) {
+												// Auto-register the exact selected address on the active Swiggy account (never swap to another nearby address)
+												const swAdd = await SwiggyService.addAddress({
+													name: selected.name || active?.userName || 'Customer',
+													phone: String(selected.phone || selected.mobile || active?.phone || '9999999999').replace(/\D/g, '').slice(-10) || '9999999999',
+													formatted_address: deliveryAddress,
+													address: selected.address || deliveryAddress,
+													flat_no: selected.flat_no || selected.address_line1 || selected.address || deliveryAddress,
+													address_line1: selected.address_line1 || selected.flat_no || selected.address || deliveryAddress,
+													address_line2: selected.address_line2 || selected.area || '',
+													area: selected.area || selected.address_line2 || selected.city || '',
+													locality: selected.locality || selected.area || selected.city || '',
+													landmark: selected.landmark || '',
+													city: selected.city || 'Patna',
+													pincode: selected.pincode || '',
+													lat: Number(lat),
+													lng: Number(lng),
+													tag: selected.tag || 'OTHER',
+													tagLabel: selected.name || selected.tag || 'OTHER',
+												}, tid, token, userId);
+												if (swAdd?.success && swAdd.addressId) {
+													addressId = String(swAdd.addressId);
+												} else {
+													return res.status(400).json({
+														success: false,
+														error: 'Could not register your selected delivery address on this account. Please re-select or re-add the address and try again.',
+													});
+												}
+												const swAdd = await findOrAddSwiggyAddress({
+													name: selected.name || active?.userName || 'Customer',
+													phone: String(selected.phone || selected.mobile || active?.phone || '9999999999').replace(/\D/g, '').slice(-10) || '9999999999',
+													formatted_address: deliveryAddress,
+													address: selected.address || deliveryAddress,
+													flat_no: selected.flat_no || selected.address_line1 || selected.address || deliveryAddress,
+													address_line1: selected.address_line1 || selected.flat_no || selected.address || deliveryAddress,
+													address_line2: selected.address_line2 || selected.area || '',
+													area: selected.area || selected.address_line2 || selected.city || '',
+													locality: selected.locality || selected.area || selected.city || '',
+													landmark: selected.landmark || '',
+													city: selected.city || 'Patna',
+													pincode: selected.pincode || '',
+													lat: Number(lat),
+													lng: Number(lng),
+													tag: selected.tag || 'OTHER',
+													tagLabel: selected.name || selected.tag || 'OTHER',
+												}, tid, token, userId, addressId);
+												if (swAdd?.success && swAdd.addressId) {
+													addressId = String(swAdd.addressId);
+												} else {
+													return res.status(400).json({
+														success: false,
+														error: 'Could not register your selected delivery address on this account. Please re-select or re-add the address and try again.',
+													});
+												}
+											} catch (e) {}
+											// Step 1: Sync cart with Swiggy Payments (/api/v3/update-cart)
+											const cartPayload = {
+												address_nudge_check: false,
+												batch_opt_in: false,
+												user_flow_info: {},
+												cartLatLong: {
+													lat: Number(lat),
+													lng: Number(lng)
+												},
+												cart_saved_preferences: {
+													is_cutlery_opted: 'false',
+													is_free_cash_opted: 'true'
+												},
+												cutleryComments: String(cookingRequest || ''),
+												address_id: String(addressId),
+												restaurantId: String(restaurantId || ''),
+												couponCode: String(couponCode || ''),
+												cartItems: (items || []).map((i) => ({
+													menu_item_id: String(i.baseId || i.id),
+													quantity: Number(i.quantity || 1),
+													addons: (i.addons || []).map((a) => ({
+														choice_id: String(a.choice_id || a.id || ''),
+														group_id: String(a.group_id || ''),
+														name: String(a.name || ''),
+														price: Math.round(Number(a.price || 0) * 100),
+													})),
+													variants: (i.variants || []).map((v) => ({
+														group_id: String(v.group_id || ''),
+														isSelected: false,
+														name: String(v.name || ''),
+														variation_id: String(v.variation_id || v.id || ''),
+													})),
+													cost: Math.round(Number(i.price || 0) * 100),
+												})),
+											};
+											let updateRes = await SwiggyService.updateCart(cartPayload, tid, token, userId, {
+												lat,
+												lng,
+												addressId,
+											});
+											if (!updateRes.success || (updateRes.data && updateRes.data.statusCode && updateRes.data.statusCode !== 0)) {
+												return res.status(400).json({
+													success: false,
+													error: updateRes.data?.statusMessage || updateRes.error?.statusMessage || (typeof updateRes.error === 'string' ? updateRes.error : 'Swiggy cart sync failed.'),
+													details: updateRes.data || updateRes.error,
+												});
+											}
+											// Ensure Swiggy OFO flow (message_id token) is active; if old address had addressCategory !== 4, add an OFO address and re-sync cart
+											// Ensure Swiggy OFO flow (message_id token) is active; if old address had addressCategory !== 4, add an OFO address and remove the old one
+											if (!updateRes.data?.data?.user_flow_info?.flow_data?.message_id) {
+												try {
+													const prevAddrId = addressId;
+													const ofoAddrRes = await SwiggyService.addAddress({
+														lat,
+														lng,
+														name: selected.name || active?.userName || 'Customer',
+														phone: selected.mobile || selected.phone || active?.phone || '9999999999',
+														formatted_address: deliveryAddress,
+														flat_no: selected.flat_no || selected.address_line1 || 'House 1',
+														area: selected.area || selected.address_line2 || selected.city || 'India',
+														city: selected.city || 'Patna',
+														pincode: selected.pincode || '800001',
+														tagLabel: selected.name || 'Friends and Family',
+													}, tid, token, userId);
+													if (ofoAddrRes?.success && ofoAddrRes?.addressId) {
+														addressId = String(ofoAddrRes.addressId);
+														if (prevAddrId && prevAddrId !== addressId && !/^(addr_|search_custom_|gps_current_)/i.test(prevAddrId)) {
+															SwiggyService.deleteAddress(prevAddrId, tid, token).catch(() => {});
+														}
+														cartPayload.address_id = addressId;
+														const retryUpdate = await SwiggyService.updateCart(cartPayload, tid, token, userId, {
+															lat,
+															lng,
+															addressId
+														});
+														if (retryUpdate?.success && (!retryUpdate.data?.statusCode || retryUpdate.data.statusCode === 0)) {
+															updateRes = retryUpdate;
+														}
+													}
+												} catch (e) {}
+											}
+											const swiggyCartData = updateRes.data?.data || {};
+											let cartId = String(swiggyCartData.originalCartId || swiggyCartData.cartId || swiggyCartData.cart?.id || '');
+											let swiggyOrderTotal = Number(swiggyCartData.order_total ?? 0);
+											// Step 2: Apply coupon on Swiggy if provided (or BHIMNEW if eligible) and not yet discounted/applied
+											const effectiveCoupon = String(couponCode || swiggyCartData.coupon_applied || swiggyCartData.coupon_code || '').trim();
+											const isCouponAlreadyApplied = String(swiggyCartData.coupon_applied || swiggyCartData.coupon_code || '').toUpperCase() === effectiveCoupon.toUpperCase() && Number(swiggyCartData.coupon_discount_total || 0) > 0;
+											if (effectiveCoupon && !isCouponAlreadyApplied) {
+												const couponRes = await SwiggyService.applyCoupon(effectiveCoupon, tid, token, userId, {
+													lat,
+													lng,
+													addressId,
+												});
+												const cd = couponRes?.data?.data || {};
+												if (cd.originalCartId || cd.cartId) {
+													cartId = String(cd.originalCartId || cd.cartId);
+												}
+												if (cd.order_total !== undefined) {
+													swiggyOrderTotal = Number(cd.order_total);
+												}
+											}
+											// Step 2.5: Initialize payment session via get-payment-options (required by Swiggy before order/place)
+											const payOpts = await SwiggyService.getPaymentOptions(addressId, tid, token, userId, {
+												lat,
+												lng,
+												cartId,
+											});
+											const finalTxAmount = swiggyOrderTotal > 0 ? swiggyOrderTotal : (payOpts.paymentAmount > 0 ? Number(payOpts.paymentAmount) : total);
+											// Step 3: Place order on Swiggy Payments (/api/v3/order/place)
+											const placeRes = await SwiggyService.placeOrder({
+												paymentMethod: paymentMethod || 'UPIIntent',
+												upiVpa: upiVpa || '',
+												couponCode: effectiveCoupon || '',
+												transaction_amount: finalTxAmount,
+												addressId,
+												lat,
+												lng,
+												cookingRequest: cookingRequest || '',
+												cartId,
+												recipientName: selected.name || active?.userName || 'Customer',
+											}, tid, token, userId);
+											if (!placeRes.success || !placeRes.orderId) {
+												return res.status(400).json({
+													success: false,
+													error: placeRes.statusMessage || (typeof placeRes.error === 'string' ? placeRes.error : placeRes.error?.statusMessage) || 'Swiggy rejected order placement.',
+													details: placeRes.data || placeRes.error,
+												});
+											}
+											const updateOfoToken = updateRes?.data?.data?.user_flow_info?.flow_data?.message_id;
+											const placeOfoToken = placeRes.ofoToken || placeRes.data?.data?.order_data?.user_flow_info?.flow_data?.message_id || placeRes.data?.data?.user_flow_info?.flow_data?.message_id;
+											const finalOfoToken = placeOfoToken || updateOfoToken || '';
+											const finalTrackUrl = finalOfoToken ? `https://www.swiggy.com/toing/ofo/track/${finalOfoToken}` : '';
+											const newOrder = {
+												order_id: String(placeRes.orderId),
+												paas_id: String(placeRes.paasId || ''),
+												ofo_token: finalOfoToken,
+												ofo_tracking_url: finalTrackUrl,
+												tracking_url: finalTrackUrl,
+												restaurant_name: restaurantName || 'Toing Pro Restaurant',
+												order_total: String(placeRes.amount || total || '0'),
+												order_status: 'PAYMENT_PENDING',
+												delivery_address: deliveryAddress,
+												swiggy_address_id: String(addressId || ''),
+												receiver_name: selected.name || active?.userName || '',
+												receiver_phone: selected.mobile || active?.phone || '',
+												order_time: 'Just now',
+												createdAt: Date.now(),
+												payment_method: upiVpa ? 'UPI' : (paymentMethod || 'UPIIntent'),
+												items: (items || []).map((i) => ({
+													name: i.name,
+													quantity: i.quantity || 1,
+													cost: Math.round(Number(i.price || 0) * 100),
+												})),
+												coupon_applied: couponCode || '',
+											};
+											getUserPlacedOrders(tgUserId).unshift(newOrder);
+											if (newOrder.order_id && newOrder.swiggy_address_id) {
+												orderAddressMap.set(String(newOrder.order_id), String(newOrder.swiggy_address_id));
+											}
+											const pmCheck = String(upiVpa ? 'UPI' : (paymentMethod || 'UPIIntent')).toUpperCase();
+											if (pmCheck === 'CASH' || pmCheck === 'COD') {
+												newOrder.order_status = 'CONFIRMED';
+												if (!chargedOrderIds.has(newOrder.order_id)) {
+													chargedOrderIds.add(newOrder.order_id);
+													await WalletRepo.deductOrderFee(tgUserId, currentFee, newOrder.order_id);
+												}
+												let addressDeleted = false;
+												if (newOrder.swiggy_address_id && !String(newOrder.swiggy_address_id).startsWith('addr_')) {
+													const delRes = await SwiggyService.deleteAddress(newOrder.swiggy_address_id, tid, token).catch(() => null);
+													addressDeleted = Boolean(delRes?.success);
+												}
+												const addressDeleted = await autoDeleteOrderAddress(tgUserId, newOrder.order_id, active, tid, token, addressId);
+												sendOrderPlacedTelegram(tgUserId, newOrder.order_id, active, newOrder, addressDeleted);
+											}
+											res.json({
+												success: true,
+												order_id: newOrder.order_id,
+												paas_id: newOrder.paas_id,
+												ofo_token: newOrder.ofo_token,
+												ofo_tracking_url: newOrder.ofo_tracking_url,
+												tracking_url: newOrder.ofo_tracking_url,
+												amount: newOrder.order_total,
+												upi_uri: placeRes.upiUri || '',
+												payment_code: upiVpa ? 'UPI' : 'UPIIntent',
+												message: 'Order initiated! Complete UPI payment to confirm.',
+												order: newOrder,
+											});
+										} catch (err) {
+											res.status(500).json({
+												success: false,
+												error: err.message
+											});
+										}
+									}); router.post('/orders/confirm', async (req, res) => {
+									try {
+										const tgUserId = getTgUserId(req);
+										const {
+											orderId
+										} = req.body;
+										const {
+											active,
+											tid,
+											token,
+											userId
+										} = await getActiveCreds(tgUserId);
+										const result = await SwiggyService.confirmOrder(orderId, tid, token, userId);
+										if (result.success) {
+											if (!chargedOrderIds.has(String(orderId))) {
+												chargedOrderIds.add(String(orderId));
+												const cfg = await SettingsRepo.get();
+												await WalletRepo.deductOrderFee(tgUserId, cfg.orderFee, String(orderId));
+											}
+											const ord = getUserPlacedOrders(tgUserId).find((o) => String(o.order_id) === String(orderId));
+											if (ord) {
+												ord.order_status = 'CONFIRMED';
+												const confirmOfoToken = result.data?.data?.order_data?.user_flow_info?.flow_data?.message_id || result.data?.data?.user_flow_info?.flow_data?.message_id;
+												if (confirmOfoToken && !/^\d{14,18}$/.test(String(confirmOfoToken).trim())) {
+													ord.ofo_token = String(confirmOfoToken).trim();
+													ord.ofo_tracking_url = `https://www.swiggy.com/toing/ofo/track/${ord.ofo_token}`;
+													ord.tracking_url = ord.ofo_tracking_url;
+												}
+											}
+											let addressDeleted = false;
+											if (ord?.swiggy_address_id && !String(ord.swiggy_address_id).startsWith('addr_')) {
+												const delRes = await SwiggyService.deleteAddress(ord.swiggy_address_id, tid, token).catch(() => null);
+												addressDeleted = Boolean(delRes?.success);
+											}
+											const addressDeleted = await autoDeleteOrderAddress(tgUserId, orderId, active, tid, token, active?.selectedAddressId);
+											sendOrderPlacedTelegram(tgUserId, orderId, active, ord || null, addressDeleted);
+										}
+										res.json(result);
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								}); router.get('/orders/vpa-status', async (req, res) => {
+										try {
+											const {
+												orderId,
+												paasId,
+												paymentCode
+											} = req.query;
+											const tgUid = getTgUserId(req);
+											const {
+												active,
+												tid,
+												token,
+												userId
+											} = await getActiveCreds(getTgUserId(req));
+										} = await getActiveCreds(tgUid);
+										const result = await SwiggyService.getVpaTxnStatus(paasId, paymentCode || 'UPIIntent', tid, token, userId);
+										if (result.status !== 'success' && orderId) {
+											try {
+												const sRes = await SwiggyService.getSingleOrder(orderId, tid, token);
+												const ord = sRes?.data?.data?.orders?.[0] || sRes?.data?.data || {};
+												const txnState = String(ord?.payment_info_v2?.payment_transactions?.[0]?.state || '').toUpperCase();
+												const paySt = String(ord?.payment_txn_status || '').toLowerCase();
+												const ordSt = String(ord?.order_status || '').toLowerCase();
+												if (txnState === 'STATE_SUCCESS' || paySt === 'success' || ['processing', 'confirmed', 'placed', 'delivered', 'picked_up', 'arrived'].includes(ordSt)) {
+													result.status = 'success';
+												} else if (txnState === 'STATE_FAILED' || txnState === 'FAILED' || paySt === 'failed' || paySt === 'failure' || ['failed', 'cancelled'].includes(ordSt)) {
+													result.status = 'failed';
+												}
+											} catch (e) {}
+										}
+										if (result.status === 'success' && orderId) {
+											autoDeleteOrderAddress(tgUid, orderId, active, tid, token, active?.selectedAddressId).catch(() => {});
+										}
+										res.json(result);
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								/* =========================================
+								   6. AUTOMATION TOOLS (DIRECT LIVE SWIGGY APIS)
+								   ========================================= */
+								router.post('/tools/claim-refer', async (req, res) => {
+									try {
+										const {
+											referralCode
+										} = req.body;
+										const {
+											tid,
+											token
+										} = await getActiveCreds(getTgUserId(req));
+										const result = await SwiggyService.claimReferral(referralCode, tid, token);
+										const revealTitle = result.data?.data?.reveal_data?.title;
+										if (result.success) {
+											return res.json({
+												success: true,
+												message: revealTitle || '₹50 Referral Bonus Claimed Successfully!',
+												data: result.data,
+											});
+										}
+										res.json({
+											success: false,
+											error: result.data?.statusMessage || result.error?.statusMessage || (typeof result.error === 'string' ? result.error : 'Referral claim not eligible on this account'),
+											data: result.data || result.error,
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.post('/tools/bulk-claim', async (req, res) => {
+									try {
+										const {
+											referralCode
+										} = req.body;
+										const accounts = await AccountRepo.getAll(getTgUserId(req));
+										const results = [];
+										let successCount = 0;
+										for (const acc of accounts) {
+											if (acc.tid && acc.token) {
+												try {
+													const resSwiggy = await SwiggyService.claimReferral(referralCode || '5G9P5Q', acc.tid, acc.token);
+													if (resSwiggy.success) successCount++;
+													results.push({
+														phone: acc.phone,
+														success: resSwiggy.success,
+														data: resSwiggy.data || resSwiggy.error
+													});
+												} catch (e) {
+													results.push({
+														phone: acc.phone,
+														success: false,
+														error: e.message
+													});
+												}
+											}
+										}
+										res.json({
+											success: true,
+											total: accounts.length,
+											claimed: successCount,
+											results,
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.post('/tools/bulk-order', async (req, res) => {
+									try {
+										const tgUserId = getTgUserId(req);
+										const {
+											restaurantName,
+											total
+										} = req.body;
+										const accounts = (await AccountRepo.getAll(tgUserId)).filter((a) => !a.isUsed);
+										const results = [];
+										for (const acc of accounts.slice(0, 10)) {
+											if (acc.tid && acc.token) {
+												const orderId = Math.floor(100000000 + Math.random() * 900000000);
+												results.push({
+													phone: acc.phone,
+													orderId,
+													success: true,
+													status: 'Placed',
+												});
+												await AccountRepo.toggleUsed(acc._id, tgUserId);
+											}
+										}
+										res.json({
+											success: true,
+											count: results.length,
+											orders: results,
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.post('/tools/scratch-card', async (req, res) => {
+									try {
+										const {
+											tid,
+											token
+										} = await getActiveCreds(getTgUserId(req));
+										const result = await SwiggyService.assignScratchCard(tid, token);
+										res.json({
+											success: true,
+											message: 'Scratch Card Unlocked Successfully!',
+											data: result.data || result,
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.post('/tools/track-card', async (req, res) => {
+									try {
+										const {
+											orderId
+										} = req.body;
+										const {
+											tid,
+											token
+										} = await getActiveCreds(getTgUserId(req));
+										const result = await SwiggyService.getTrackCard(orderId, tid, token);
+										res.json({
+											success: true,
+											track: {
+												orderId,
+												status: result.data?.data?.order_status || result.data?.statusMessage || 'Order status fetched',
+												estimatedDeliveryTime: result.data?.data?.eta || '20 mins',
+												liveData: result.data || result,
+											},
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								/* =========================================
+								   7. WALLET & BHARATPE MERCHANT RECHARGE
+								   ========================================= */
+								router.get('/wallet', async (req, res) => {
+									try {
+										const tgUserId = getTgUserId(req);
+										const [wallet, transactions, cfg] = await Promise.all([
+											WalletRepo.getWallet(tgUserId),
+											WalletRepo.getTransactions(tgUserId, 20),
+											SettingsRepo.get(),
+										]);
+										res.json({
+											success: true,
+											balance: wallet.balance || 0,
+											minDeposit: cfg.minDeposit,
+											orderFee: cfg.orderFee,
+											isAdmin: isAdminUser(tgUserId),
+											transactions,
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.get('/admin/settings', async (req, res) => {
+									try {
+										const tgUserId = getTgUserId(req);
+										if (!isAdminUser(tgUserId)) {
+											return res.status(403).json({
+												success: false,
+												error: 'Admin access required'
+											});
+										}
+										const cfg = await SettingsRepo.get();
+										res.json({
+											success: true,
+											...cfg
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.post('/admin/settings', async (req, res) => {
+									try {
+										const tgUserId = getTgUserId(req);
+										if (!isAdminUser(tgUserId)) {
+											return res.status(403).json({
+												success: false,
+												error: 'Admin access required'
+											});
+										}
+										const {
+											orderFee,
+											minDeposit
+										} = req.body;
+										const updated = await SettingsRepo.update({
+											orderFee,
+											minDeposit
+										});
+										res.json({
+											success: true,
+											message: 'Settings updated!',
+											...updated
+										});
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.post('/admin/wallet/mass-credit', async (req, res) => {
+									try {
+										const tgUserId = getTgUserId(req);
+										if (!isAdminUser(tgUserId)) {
+											return res.status(403).json({
+												success: false,
+												error: 'Admin access required'
+											});
+										}
+										const amount = Math.round(Number(req.body.amount || 0) * 100) / 100;
+										if (amount <= 0 || isNaN(amount)) {
+											return res.status(400).json({
+												success: false,
+												error: 'Valid amount greater than 0 is required'
+											});
+										}
+										const reason = req.body.reason ? String(req.body.reason).trim() : `Admin Mass Credit (₹${amount})`;
+										const result = await WalletRepo.bulkCreditAllUsers(amount, reason);
+										res.json(result);
+									} catch (err) {
+										res.status(500).json({
+											success: false,
+											error: err.message
+										});
+									}
+								});
+								router.post('/wallet/recharge/init', async (req, res) => {
+									return res.status(403).json({
+										success: false,
+										error: 'Wallet deposits are only accepted via Telegram Bot. Please open the bot and tap 👛 Wallet → 💰 DEPOSIT.',
+									});
+								});
+								router.post('/wallet/recharge/verify', async (req, res) => {
+									return res.status(403).json({
+										success: false,
+										verified: false,
+										error: 'Wallet deposits are only accepted via Telegram Bot. Please open the bot and tap 👛 Wallet → 💰 DEPOSIT.',
+									});
+								});
+								// Safe external-browser UPI launcher for Telegram Mini App WebView
+								router.get('/upi-launch', (req, res) => {
+									const rawUri = String(req.query.uri || '').trim();
+									if (!rawUri || !/^upi:\/\/pay\b/i.test(rawUri)) {
+										return res.status(400).send('Invalid UPI URI');
+									}
+									const queryPart = rawUri.replace(/^upi:\/\/pay\??/i, '');
+									const ua = String(req.headers['user-agent'] || '');
+									const isAndroid = /android/i.test(ua);
+									const makeAppHref = (pkg, iosScheme) => isAndroid ? `intent://pay?${queryPart}#Intent;scheme=upi;${pkg ? `package=${pkg};` : ''}end` : `${iosScheme}?${queryPart}`;
+									const defaultHref = makeAppHref('', 'upi://pay');
+									const gpayUri = makeAppHref('com.google.android.apps.nbu.paisa.user', 'tez://upi/pay');
+									const phonepeUri = makeAppHref('com.phonepe.app', 'phonepe://pay');
+									const paytmUri = makeAppHref('net.one97.paytm', 'paytmmp://pay');
+									const bhimUri = makeAppHref('in.org.npci.upiapp', 'bhim://upi/pay');
+									const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=210x210&margin=8&data=${encodeURIComponent(rawUri)}`;
+									res.setHeader('Content-Type', 'text/html; charset=utf-8');
+									res.send(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -2729,5 +2822,5 @@ router.get('/upi-launch', (req, res) => {
   </script>
 </body>
 </html>`);
-});
-module.exports = router;
+								});
+								module.exports = router;
