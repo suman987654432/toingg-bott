@@ -1409,7 +1409,7 @@ const initBot = (webAppUrl) => {
 						}
 						return;
 					}
-					const bpRes = await BharatPeService.fetchTransactions(2);
+					const bpRes = await BharatPeService.fetchTransactions(1);
 					if (!bpRes.success) {
 						if (ctx.answerCallbackQuery) {
 							await ctx.answerCallbackQuery({
@@ -1419,15 +1419,14 @@ const initBot = (webAppUrl) => {
 						}
 						return;
 					}
+					const candidates = (bpRes.transactions || []).filter(
+						(t) => t.status === 'SUCCESS' && t.type === 'PAYMENT_RECV' && Number(t.amount) === Number(session.amount) && Number(t.paymentTimestamp || 0) >= session.createdAt - 15000
+					);
 					let matched = null;
-					for (const t of (bpRes.transactions || [])) {
-						if (t.status === 'SUCCESS' && t.type === 'PAYMENT_RECV' && Number(t.amount) === Number(session.amount) && Number(t.paymentTimestamp || 0) >= session.createdAt - 15000) {
-							const already = await WalletRepo.isUtrClaimed(t.bankReferenceNo);
-							if (!already) {
-								matched = t;
-								break;
-							}
-						}
+					if (candidates.length > 0) {
+						const claimedFlags = await Promise.all(candidates.map((t) => WalletRepo.isUtrClaimed(t.bankReferenceNo)));
+						const idx = claimedFlags.findIndex((claimed) => !claimed);
+						if (idx !== -1) matched = candidates[idx];
 					}
 					if (!matched) {
 						if (ctx.answerCallbackQuery) {
