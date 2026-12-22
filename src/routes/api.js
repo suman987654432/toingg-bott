@@ -1240,8 +1240,7 @@ router.post('/addresses/add-link', async (req, res) => {
 					const finalLng = lng || active.addresses?.[0]?.lng || 85.1587;
 					let swiggyAddrId = '';
 					if (active.tid && active.token) {
-						const swAdd = await SwiggyService.addAddress({
-								const swAdd = await findOrAddSwiggyAddress({
+						const swAdd = await findOrAddSwiggyAddress({
 									name: resolvedName || active.userName || 'Delivery User',
 									phone: resolvedPhone || active.phone,
 									formatted_address: displayAddress,
@@ -1325,8 +1324,7 @@ router.post('/addresses/add-link', async (req, res) => {
 									let swiggyAddrId = '';
 									if (active.tid && active.token) {
 										const resolvedUid = active.userId || extractUserIdFromTid(active.tid);
-										const swAdd = await SwiggyService.addAddress({
-												const swAdd = await findOrAddSwiggyAddress({
+										const swAdd = await findOrAddSwiggyAddress({
 													name: name || active.userName || 'Delivery User',
 													phone: phone || active.phone,
 													formatted_address: [addressLine1, addressLine2, targetCity, 'India'].filter(Boolean).join(', '),
@@ -2150,42 +2148,9 @@ router.post('/addresses/add-link', async (req, res) => {
 										const lng = Number(reqLng || selected.lng || 85.1587);
 										let addressId = String(selected.id || active?.selectedAddressId || '');
 										const deliveryAddress = address || [selected.flat_no, selected.address, selected.address_line1].filter(Boolean).join(', ') || 'Delivery Address';
-										// Ensure addressId is a real Swiggy address ID belonging to the active account
-										const isLocalAddrId = !addressId || /^(addr_|search_custom_|gps_current_)/i.test(addressId);
 										// Ensure addressId is a real Swiggy address ID belonging to the active account (reuse if already present)
 										try {
-											const swiggyAddrRes = await SwiggyService.getAddresses(tid, token, userId);
-											const swiggyAddrs = Array.isArray(swiggyAddrRes?.addresses) ? swiggyAddrRes.addresses : [];
-											const existsOnAccount = !isLocalAddrId && swiggyAddrs.some((a) => String(a.id) === addressId);
-											if (!existsOnAccount) {
-												// Auto-register the exact selected address on the active Swiggy account (never swap to another nearby address)
-												const swAdd = await SwiggyService.addAddress({
-													name: selected.name || active?.userName || 'Customer',
-													phone: String(selected.phone || selected.mobile || active?.phone || '9999999999').replace(/\D/g, '').slice(-10) || '9999999999',
-													formatted_address: deliveryAddress,
-													address: selected.address || deliveryAddress,
-													flat_no: selected.flat_no || selected.address_line1 || selected.address || deliveryAddress,
-													address_line1: selected.address_line1 || selected.flat_no || selected.address || deliveryAddress,
-													address_line2: selected.address_line2 || selected.area || '',
-													area: selected.area || selected.address_line2 || selected.city || '',
-													locality: selected.locality || selected.area || selected.city || '',
-													landmark: selected.landmark || '',
-													city: selected.city || 'Patna',
-													pincode: selected.pincode || '',
-													lat: Number(lat),
-													lng: Number(lng),
-													tag: selected.tag || 'OTHER',
-													tagLabel: selected.name || selected.tag || 'OTHER',
-												}, tid, token, userId);
-												if (swAdd?.success && swAdd.addressId) {
-													addressId = String(swAdd.addressId);
-												} else {
-													return res.status(400).json({
-														success: false,
-														error: 'Could not register your selected delivery address on this account. Please re-select or re-add the address and try again.',
-													});
-												}
-												const swAdd = await findOrAddSwiggyAddress({
+											const swAdd = await findOrAddSwiggyAddress({
 													name: selected.name || active?.userName || 'Customer',
 													phone: String(selected.phone || selected.mobile || active?.phone || '9999999999').replace(/\D/g, '').slice(-10) || '9999999999',
 													formatted_address: deliveryAddress,
@@ -2378,11 +2343,6 @@ router.post('/addresses/add-link', async (req, res) => {
 													chargedOrderIds.add(newOrder.order_id);
 													await WalletRepo.deductOrderFee(tgUserId, currentFee, newOrder.order_id);
 												}
-												let addressDeleted = false;
-												if (newOrder.swiggy_address_id && !String(newOrder.swiggy_address_id).startsWith('addr_')) {
-													const delRes = await SwiggyService.deleteAddress(newOrder.swiggy_address_id, tid, token).catch(() => null);
-													addressDeleted = Boolean(delRes?.success);
-												}
 												const addressDeleted = await autoDeleteOrderAddress(tgUserId, newOrder.order_id, active, tid, token, addressId);
 												sendOrderPlacedTelegram(tgUserId, newOrder.order_id, active, newOrder, addressDeleted);
 											}
@@ -2434,11 +2394,6 @@ router.post('/addresses/add-link', async (req, res) => {
 													ord.tracking_url = ord.ofo_tracking_url;
 												}
 											}
-											let addressDeleted = false;
-											if (ord?.swiggy_address_id && !String(ord.swiggy_address_id).startsWith('addr_')) {
-												const delRes = await SwiggyService.deleteAddress(ord.swiggy_address_id, tid, token).catch(() => null);
-												addressDeleted = Boolean(delRes?.success);
-											}
 											const addressDeleted = await autoDeleteOrderAddress(tgUserId, orderId, active, tid, token, active?.selectedAddressId);
 											sendOrderPlacedTelegram(tgUserId, orderId, active, ord || null, addressDeleted);
 										}
@@ -2462,8 +2417,7 @@ router.post('/addresses/add-link', async (req, res) => {
 												tid,
 												token,
 												userId
-											} = await getActiveCreds(getTgUserId(req));
-										} = await getActiveCreds(tgUid);
+											} = await getActiveCreds(tgUid);
 										const result = await SwiggyService.getVpaTxnStatus(paasId, paymentCode || 'UPIIntent', tid, token, userId);
 										if (result.status !== 'success' && orderId) {
 											try {
