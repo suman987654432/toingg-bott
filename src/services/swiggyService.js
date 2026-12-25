@@ -1096,18 +1096,23 @@ const SwiggyService = {
 								seenDishIds.add(did);
 								const rawFinal = Number(info.finalPrice || info.price || info.defaultPrice || 0);
 								const rawOrig = Number(info.price || info.defaultPrice || rawFinal || 0);
+								const metaListRaw = Number(info.instrumentationMetaMap?.swiggy_listing_price || 0);
 								const finalPrice = Math.round(rawFinal / 100) || 99;
-								const parsedOrig = Math.round(rawOrig / 100);
+								const parsedOrig = Math.round(Math.max(rawOrig, metaListRaw) / 100);
 								const finalOrigPrice = parsedOrig > finalPrice ? parsedOrig : finalPrice;
 								const addonGroups = [];
-								if (Array.isArray(info.variantsV2?.variantGroups)) {
-									for (const vg of info.variantsV2.variantGroups) {
+								const vGroups = Array.isArray(info.variantsV2?.variantGroups) && info.variantsV2.variantGroups.length > 0
+									? info.variantsV2.variantGroups
+									: (Array.isArray(info.variants?.variantGroups) ? info.variants.variantGroups : []);
+								if (vGroups.length > 0) {
+									for (const vg of vGroups) {
 										const choices = (vg.variations || []).map((v) => ({
 											id: String(v.id || ''),
 											name: String(v.name || '').trim(),
 											price: Math.round(Number(v.price || 0) / 100),
 											inStock: v.inStock !== 0,
 											isVeg: v.isVeg === 1,
+											isDefault: v.default === 1 || v.isDefault === 1,
 										})).filter((c) => c.id && c.name);
 										if (choices.length > 0) {
 											addonGroups.push({
