@@ -2276,11 +2276,10 @@ const initBot = (webAppUrl) => {
 								});
 								return;
 							}
-							const dl = await axios.get(`
-			https: //api.telegram.org/file/bot${token}/${filePath}`, {
-				responseType: 'arraybuffer',
-				timeout: 30000,
-		});
+							const dl = await axios.get(`https://api.telegram.org/file/bot${token}/${filePath}`, {
+								responseType: 'arraybuffer',
+								timeout: 30000,
+							});
 	const fileBuf = Buffer.isBuffer(dl.data) ? dl.data : Buffer.from(dl.data);
 	const docName = String(msg.document.file_name || filePath || '').toLowerCase();
 	const isZip = docName.endsWith('.zip') || (fileBuf.length >= 4 && fileBuf[0] === 0x50 && fileBuf[1] === 0x4b && fileBuf[2] === 0x03 && fileBuf[3] === 0x04);
