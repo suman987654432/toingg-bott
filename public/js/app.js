@@ -69,7 +69,7 @@ window.fetch = function(input, init = {}) {
 };
 // Global App State
 const state = {
-	activeTab: 'address', // Default to Address tab as requested
+	activeTab: 'accounts', // Default to Accounts tab on startup
 	accountMode: 'number',
 	accounts: [],
 	activeAccount: null,

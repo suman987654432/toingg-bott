@@ -63,7 +63,7 @@
 			<!-- Main Content Views -->
 			<main class="app-main">
 				<!-- ================= 1. ACCOUNTS VIEW ================= -->
-				<section id="tab-accounts" class="view-panel">
+				<section id="tab-accounts" class="view-panel active">
 					<!-- Buy Accounts Store Bot Banner -->
 					<div class="store-bot-banner" id="storeBotBanner" onclick="openStoreBot()" role="button" tabindex="0">
 						<div class="store-bot-left">
@@ -183,7 +183,7 @@
 					</div>
 				</section>
 				<!-- ================= 2. ADDRESS VIEW (MATCHING IMAGE 1) ================= -->
-				<section id="tab-address" class="view-panel active">
+				<section id="tab-address" class="view-panel">
 					<!-- Action Card 1: Add by Address Link -->
 					<div class="action-card add-link-card" onclick="openAddLinkModal()">
 						<div class="action-card-left">
@@ -605,14 +605,14 @@
 			</div>
 			<!-- Bottom Navigation Bar -->
 			<nav class="bottom-nav">
-				<button class="nav-item" id="nav-accounts" onclick="switchTab('accounts')">
+				<button class="nav-item active" id="nav-accounts" onclick="switchTab('accounts')">
 					<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 						<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
 						<circle cx="12" cy="7" r="4" />
 					</svg>
 					<span>Accounts</span>
 				</button>
-				<button class="nav-item active" id="nav-address" onclick="switchTab('address')">
+				<button class="nav-item" id="nav-address" onclick="switchTab('address')">
 					<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 						<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
 						<circle cx="12" cy="10" r="3" />
