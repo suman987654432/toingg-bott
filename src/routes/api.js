@@ -1600,6 +1600,7 @@ router.post('/addresses/add-link', async (req, res) => {
 										if (!cachedMenu) {
 											const swiggyResult = await SwiggyService.getMenu(restaurantId, lat, lng, tid, token);
 											cachedMenu = {
+												deliverable: swiggyResult.deliverable !== false,
 												items: swiggyResult.items || [],
 												outlets: swiggyResult.outlets || [],
 											};
@@ -1607,6 +1608,7 @@ router.post('/addresses/add-link', async (req, res) => {
 										}
 										res.json({
 											success: true,
+											deliverable: cachedMenu.deliverable !== false,
 											restaurant: {
 												id: restaurantId,
 												name: req.query.name || '',

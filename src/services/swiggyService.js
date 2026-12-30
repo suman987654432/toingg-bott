@@ -1516,8 +1516,11 @@ const SwiggyService = {
 					}
 				}
 			} catch (_) {}
+			const rawMenuStr = Buffer.isBuffer(response.data) ? response.data.toString('utf8') : str;
+			const isNotDeliverable = /"serviceability"\s*:\s*"(?:NON_SERVICEABLE|UNSERVICEABLE)"|outside the outlet(?:'|\\u0027)s delivery area|"opened"\s*:\s*false/i.test(rawMenuStr);
 			return {
 				success: true,
+				deliverable: !isNotDeliverable,
 				items: dishes,
 				outlets,
 				data: response.data,

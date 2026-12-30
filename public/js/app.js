@@ -1834,8 +1834,14 @@ async function loadRestaurantMenu(restaurantId, restObj = {}) {
 			updateOutletBadgeCount(rest, merged);
 			const curOutlet = merged.find((o) => String(o.id) === String(restaurantId));
 			const ndBanner = document.getElementById('menuNotDeliverableBanner');
-			if (ndBanner && curOutlet) {
-				ndBanner.classList.toggle('hidden', curOutlet.isOpen !== false);
+			if (ndBanner) {
+				const isNotDeliv = data.deliverable === false || (curOutlet && curOutlet.isOpen === false);
+				ndBanner.classList.toggle('hidden', !isNotDeliv);
+			}
+		} else {
+			const ndBanner = document.getElementById('menuNotDeliverableBanner');
+			if (ndBanner) {
+				ndBanner.classList.toggle('hidden', data.deliverable !== false);
 			}
 		}
 		state.currentMenu = {
