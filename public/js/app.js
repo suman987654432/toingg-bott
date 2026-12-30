@@ -1849,11 +1849,57 @@ async function loadRestaurantMenu(restaurantId, restObj = {}) {
 			items
 		};
 		renderMenuItems();
+		probeRestaurantDeliverability(restaurantId, rest, items, lat, lng, data.deliverable);
 	} catch (err) {
 		if (menuContainer) {
 			menuContainer.innerHTML = '<div class="empty-hint">Failed to load menu items.</div>';
 		}
 	}
+}
+
+async function probeRestaurantDeliverability(restaurantId, rest, items, lat, lng, menuDeliverable) {
+	if (menuDeliverable === false) return;
+	if (!state.activeAccount || !Array.isArray(items) || items.length === 0) return;
+	if (Object.keys(state.cart?.items || {}).length > 0) return;
+	state.deliverabilityCache = state.deliverabilityCache || {};
+	const dKey = `${restaurantId}:${Number(lat).toFixed(4)},${Number(lng).toFixed(4)}`;
+	const applyResult = (isDeliv) => {
+		if (String(state.selectedRestaurant?.id) !== String(restaurantId)) return;
+		const ndBanner = document.getElementById('menuNotDeliverableBanner');
+		if (ndBanner) ndBanner.classList.toggle('hidden', isDeliv !== false);
+	};
+	if (typeof state.deliverabilityCache[dKey] === 'boolean') {
+		applyResult(state.deliverabilityCache[dKey]);
+		return;
+	}
+	try {
+		const sample = items[0];
+		const res = await fetch('/api/cart/update', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				restaurantId: String(restaurantId),
+				restaurantName: rest?.name || '',
+				lat,
+				lng,
+				addressId: state.selectedAddressId || '',
+				autoApplyBhim: false,
+				items: [{
+					id: String(sample.id),
+					baseId: String(sample.id),
+					name: sample.name,
+					price: Number(sample.price || 100),
+					quantity: 1,
+					addons: [],
+				}],
+			}),
+		});
+		const d = await res.json();
+		const errText = String(d?.error || d?.message || '');
+		const isOutside = d?.success === false && /outside|delivery area|not deliverable|unserviceable|closed|not accepting/i.test(errText);
+		state.deliverabilityCache[dKey] = !isOutside;
+		applyResult(!isOutside);
+	} catch (_) {}
 }
 
 function toggleVegFilter() {
