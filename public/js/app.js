@@ -1576,7 +1576,7 @@ async function performSearch() {
               <div class="rest-cuisines">${r.cuisines}</div>
               <div class="rest-location">
                 <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 0 1 0-5 2.5 2.5 0 0 1 0 5z"/></svg>
-                <span>${r.areaName} • ${r.distance}</span>
+                <span>${r.areaName}${r.distance ? ` • ${r.distance}` : ''}</span>
               </div>
               ${isClosed ? '<div class="rest-closed-now-row">🌙 Closed now</div>' : ''}
             </div>
@@ -1781,6 +1781,8 @@ function selectRestaurant(id, encName, encArea, isOpen = true) {
 	if (outletDistEl) outletDistEl.textContent = rest.distance || '2.1 KM';
 	const outletSlaEl = document.getElementById('menuOutletSla');
 	if (outletSlaEl) outletSlaEl.textContent = rest.deliveryTime || '25-30 mins';
+	const ndBanner = document.getElementById('menuNotDeliverableBanner');
+	if (ndBanner) ndBanner.classList.toggle('hidden', rest.isOpen !== false && isOpen !== false);
 	updateOutletBadgeCount(rest);
 	prefetchRestaurantOutlets(rest);
 	// 2. Reset filters
@@ -1830,6 +1832,11 @@ async function loadRestaurantMenu(restaurantId, restObj = {}) {
 			const merged = filterMatchingOutlets([...(state.outletCache[key] || []), ...menuOutlets], rest);
 			state.outletCache[key] = merged;
 			updateOutletBadgeCount(rest, merged);
+			const curOutlet = merged.find((o) => String(o.id) === String(restaurantId));
+			const ndBanner = document.getElementById('menuNotDeliverableBanner');
+			if (ndBanner && curOutlet) {
+				ndBanner.classList.toggle('hidden', curOutlet.isOpen !== false);
+			}
 		}
 		state.currentMenu = {
 			restaurant: rest,

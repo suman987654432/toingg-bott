@@ -792,7 +792,73 @@ const SwiggyService = {
 		this._discInFlight.set(cacheKey, reqPromise);
 		return await reqPromise;
 	},
-	async _fetchSearchRestaurants(cleanQuery, lat = 25.6074, lng = 85.1587, tid = '', token = '', city = '') {
+	_parseDiscRestaurants(rawData, city = '') {
+		const str = Buffer.isBuffer(rawData) ? rawData.toString('latin1') : (typeof rawData === 'string' ? rawData : JSON.stringify(rawData));
+		const restMarker = 'swiggy.presentation.food.v2.Restaurant';
+		const list = [];
+		let pos = 0;
+		while ((pos = str.indexOf(restMarker, pos)) !== -1) {
+			const chunk = str.slice(pos, pos + 1800);
+			const words = chunk.replace(/[\x00-\x1F\x7F-\xFF]+/g, '|').split('|').map((w) => w.trim()).filter((w) => w.length >= 2);
+			const id = (words[1] && /^[0-9]{5,9}$/.test(words[1])) ? words[1] : (chunk.match(/([0-9]{6,8})/)?.[1] || '');
+			let name = (words[2] && !words[2].includes('.jpg')) ? words[2] : '';
+			if (!name && words[3] && !words[3].includes('.jpg')) name = words[3];
+			let imageId = '';
+			const pathMatch = chunk.match(/((?:FOOD_CATALOG|RX_THUMBNAIL)\/IMAGES\/(?:CMS|VENDOR)\/[A-Za-z0-9_\-\/\.]+(?:\.[a-z]{3,4}|_compressed)?)/i);
+			if (pathMatch) {
+				imageId = pathMatch[1];
+			} else {
+				const hexMatch = chunk.match(/2[\x20]([a-f0-9]{32})/i) || chunk.match(/\b([a-f0-9]{32})\b/i);
+				if (hexMatch) imageId = hexMatch[1];
+			}
+			const bjMatch = chunk.match(/B[\x02-\x28]([A-Za-z0-9\s\-,\.']{2,35})J[\x02-\x28]([A-Za-z0-9\s\-,\.']{2,35})R/);
+			const bOnly = chunk.match(/B[\x02-\x28]([A-Za-z0-9\s\-,\.']{2,35})/);
+			const jOnly = chunk.match(/J[\x02-\x28]([A-Za-z0-9\s\-,\.']{2,35})/);
+			const area = bjMatch ? (bjMatch[1].trim() || bjMatch[2].trim()) : (bOnly ? bOnly[1].trim() : (jOnly ? jOnly[1].trim() : (city || 'Nearby')));
+			const ratingMatch = chunk.match(/([1-5]\.[0-9])\s+(?:cid=|SERVICEABLE|[0-9]\s+')/);
+			const avgRating = ratingMatch ? ratingMatch[1] : (chunk.match(/\b([3-4]\.[0-9])\b/)?.[1] || '4.2');
+			const slaMatch = chunk.match(/([0-9]{1,2}-[0-9]{1,2}\s+MINS|[0-9]{1,2}\s+MINS)/i);
+			const isServiceableP1 = /(?:SERVICEABLE|SERVICEABLE_WITH_BANNER)P[\x01-\x09]/.test(chunk);
+			const isClosedExplicit = /(?:SERVICEABLE|SERVICEABLE_WITH_BANNER)P\x00/.test(chunk) || chunk.includes('UNSERVICEABLE') || chunk.includes('Closed now') || chunk.includes('CLOSED');
+			const isOpen = Boolean(slaMatch && isServiceableP1 && !isClosedExplicit);
+			const deliveryTime = isOpen ? (slaMatch ? slaMatch[1].toLowerCase() : '25-30 mins') : '';
+			const distMatch = chunk.match(/([0-9]{1,2}\.[0-9]\s+km)/i);
+			const distance = distMatch ? distMatch[1] : '2.1 km';
+			const costMatch = chunk.match(/([0-9]+)\s+FOR\s+TWO/i);
+			const costForTwo = costMatch ? '₹' + costMatch[1] + ' for two' : '₹200 for two';
+			const cuisinesList = [];
+			let cp = 0;
+			while ((cp = chunk.indexOf('\x62', cp)) !== -1) {
+				const len = chunk.charCodeAt(cp + 1);
+				if (len >= 3 && len <= 25 && cp + 2 + len <= chunk.length) {
+					const cs = chunk.slice(cp + 2, cp + 2 + len);
+					if (/^[A-Za-z\s&]+$/.test(cs) && !cuisinesList.includes(cs) && cs !== 'FOR') {
+						cuisinesList.push(cs);
+					}
+				}
+				cp++;
+			}
+			const cuisines = cuisinesList.length > 0 ? cuisinesList.slice(0, 3).join(', ') : 'Fast Food, Rolls';
+			const imageUrl = imageId ? `https://media-assets.swiggy.com/swiggy/image/upload/fl_lossy,f_auto,q_auto,w_508,h_320,c_fill/${imageId}` : '';
+			if (id && name && !list.some((r) => r.id === id)) {
+				list.push({
+					id: String(id),
+					name: name.replace(/^[\s\W]+/, '').trim(),
+					avgRating,
+					deliveryTime,
+					cuisines,
+					areaName: area,
+					distance,
+					costForTwo,
+					imageUrl,
+					isOpen,
+				});
+			}
+			pos += restMarker.length;
+		}
+		return list;
+	},
+	async _fetchSearchRestaurants(cleanQuery, lat = 25.6074, lng = 85.1587, tid = '', token = '', city = '', skipSuggestFallback = false) {
 		const discUrl = `https://disc.swiggy.com/api/v3/search/RESTAURANT?lat=${lat}&lng=${lng}`;
 		const payload = {
 			categoryPage: 'FOOD',
@@ -816,90 +882,126 @@ const SwiggyService = {
 			supportedTabs: [],
 		};
 		try {
+			const reqHeaders = buildDiscHeaders(tid, token, {
+				latitude: String(lat),
+				longitude: String(lng),
+				'current-latitude': String(lat),
+				'current-longitude': String(lng),
+			});
 			const response = await axios.post(discUrl, payload, {
-				headers: buildDiscHeaders(tid, token, {
-					latitude: String(lat),
-					longitude: String(lng),
-					'current-latitude': String(lat),
-					'current-longitude': String(lng),
-				}),
+				headers: reqHeaders,
 				responseType: 'arraybuffer',
 				timeout: 10000,
 			});
-			const str = Buffer.isBuffer(response.data) ? response.data.toString('latin1') : (typeof response.data === 'string' ? response.data : JSON.stringify(response.data));
-			const restMarker = 'swiggy.presentation.food.v2.Restaurant';
-			const list = [];
-			let pos = 0;
-			while ((pos = str.indexOf(restMarker, pos)) !== -1) {
-				const chunk = str.slice(pos, pos + 1800);
-				const words = chunk.replace(/[\x00-\x1F\x7F-\xFF]+/g, '|').split('|').map((w) => w.trim()).filter((w) => w.length >= 2);
-				// 1. Real Restaurant ID & Name
-				const id = (words[1] && /^[0-9]{5,9}$/.test(words[1])) ? words[1] : (chunk.match(/([0-9]{6,8})/)?.[1] || '');
-				let name = (words[2] && !words[2].includes('.jpg')) ? words[2] : '';
-				if (!name && words[3] && !words[3].includes('.jpg')) name = words[3];
-				// 2. Real Cloudinary Image ID from Swiggy Protobuf (FOOD_CATALOG, RX_THUMBNAIL, or 32-char Hex Hash)
-				let imageId = '';
-				const pathMatch = chunk.match(/((?:FOOD_CATALOG|RX_THUMBNAIL)\/IMAGES\/(?:CMS|VENDOR)\/[A-Za-z0-9_\-\/\.]+(?:\.[a-z]{3,4}|_compressed)?)/i);
-				if (pathMatch) {
-					imageId = pathMatch[1];
-				} else {
-					const hexMatch = chunk.match(/2[\x20]([a-f0-9]{32})/i) || chunk.match(/\b([a-f0-9]{32})\b/i);
-					if (hexMatch) {
-						imageId = hexMatch[1];
+			const list = this._parseDiscRestaurants(response.data, city);
+			// Also check general v3/search/ endpoint if RESTAURANT tab returned < 3 (finds nearest outlets like Shahibaug 5km)
+			if (list.length < 3) {
+				try {
+					const genResp = await axios.post(`https://disc.swiggy.com/api/v3/search/?lat=${lat}&lng=${lng}`, payload, {
+						headers: reqHeaders,
+						responseType: 'arraybuffer',
+						timeout: 8000,
+					});
+					const genList = this._parseDiscRestaurants(genResp.data, city);
+					const qLower = cleanQuery.toLowerCase();
+					const matching = genList.filter((r) => r.name.toLowerCase().includes(qLower) || qLower.split(/\s+/).some((w) => w.length >= 3 && r.name.toLowerCase().includes(w)));
+					for (const r of matching) {
+						if (!list.some((x) => x.id === r.id)) list.push(r);
 					}
+				} catch (genErr) {}
+			}
+			// If user tid/token returned 0 results on disc.swiggy.com, retry once with guest disc headers
+			if (list.length === 0 && (tid || token) && !skipSuggestFallback) {
+				const guestRes = await this._fetchSearchRestaurants(cleanQuery, lat, lng, '', '', city, true);
+				if (guestRes?.restaurants?.length > 0) {
+					return guestRes;
 				}
-				// 3. Real Locality / Area (Exact locality: e.g. Indrapuri, minal residency, Ayodhya Bypass Road)
-				const bjMatch = chunk.match(/B[\x02-\x28]([A-Za-z0-9\s\-,\.']{2,35})J[\x02-\x28]([A-Za-z0-9\s\-,\.']{2,35})R/);
-				const bOnly = chunk.match(/B[\x02-\x28]([A-Za-z0-9\s\-,\.']{2,35})/);
-				const jOnly = chunk.match(/J[\x02-\x28]([A-Za-z0-9\s\-,\.']{2,35})/);
-				const area = bjMatch ? (bjMatch[1].trim() || bjMatch[2].trim()) : (bOnly ? bOnly[1].trim() : (jOnly ? jOnly[1].trim() : (city || 'Nearby')));
-				// 4. Real Rating
-				const ratingMatch = chunk.match(/([1-5]\.[0-9])\s+(?:cid=|SERVICEABLE|[0-9]\s+')/);
-				const avgRating = ratingMatch ? ratingMatch[1] : (chunk.match(/\b([3-4]\.[0-9])\b/)?.[1] || '4.2');
-				// 5. Real Delivery Time (SLA) & Open/Closed Status
-				const slaMatch = chunk.match(/([0-9]{1,2}-[0-9]{1,2}\s+MINS|[0-9]{1,2}\s+MINS)/i);
-				const isServiceableP1 = /(?:SERVICEABLE|SERVICEABLE_WITH_BANNER)P[\x01-\x09]/.test(chunk);
-				const isClosedExplicit = /(?:SERVICEABLE|SERVICEABLE_WITH_BANNER)P\x00/.test(chunk) || chunk.includes('UNSERVICEABLE') || chunk.includes('Closed now') || chunk.includes('CLOSED');
-				const isOpen = Boolean(slaMatch && isServiceableP1 && !isClosedExplicit);
-				const deliveryTime = isOpen ? (slaMatch ? slaMatch[1].toLowerCase() : '25-30 mins') : '';
-				// 6. Real Distance
-				const distMatch = chunk.match(/([0-9]{1,2}\.[0-9]\s+km)/i);
-				const distance = distMatch ? distMatch[1] : '2.1 km';
-				// 7. Real Cost For Two
-				const costMatch = chunk.match(/([0-9]+)\s+FOR\s+TWO/i);
-				const costForTwo = costMatch ? '₹' + costMatch[1] + ' for two' : '₹200 for two';
-				// 8. Real Cuisines (Protobuf Tag 0x62)
-				const cuisinesList = [];
-				let cp = 0;
-				while ((cp = chunk.indexOf('\x62', cp)) !== -1) {
-					const len = chunk.charCodeAt(cp + 1);
-					if (len >= 3 && len <= 25 && cp + 2 + len <= chunk.length) {
-						const cs = chunk.slice(cp + 2, cp + 2 + len);
-						if (/^[A-Za-z\s&]+$/.test(cs) && !cuisinesList.includes(cs) && cs !== 'FOR') {
-							cuisinesList.push(cs);
+			}
+			// Fallback for partial queries (e.g. "vadi" -> "Vadilal Hangout"): query Swiggy autosuggest
+			if (list.length === 0 && !skipSuggestFallback && cleanQuery.length >= 2) {
+				try {
+					const sugResp = await axios.get(`https://www.swiggy.com/dapi/restaurants/search/suggest?lat=${lat}&lng=${lng}&str=${encodeURIComponent(cleanQuery)}&trackingId=undefined`, {
+						headers: {
+							'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+							'Accept': 'application/json, text/plain, */*',
+						},
+						timeout: 6000,
+					});
+					const suggestions = sugResp.data?.data?.suggestions || [];
+					const restSuggestions = suggestions.filter((s) => s && s.type === 'RESTAURANT' && s.text);
+					const topQueries = [...new Set(restSuggestions.map((s) => s.text.trim()))].slice(0, 2);
+					if (topQueries.length > 0) {
+						const subResults = await Promise.all(
+							topQueries.map((q) => this._fetchSearchRestaurants(q, lat, lng, '', '', city, true))
+						);
+						for (const sr of subResults) {
+							for (const r of (sr?.restaurants || [])) {
+								if (!list.some((x) => x.id === r.id)) {
+									list.push(r);
+								}
+							}
 						}
 					}
-					cp++;
-				}
-				const cuisines = cuisinesList.length > 0 ? cuisinesList.slice(0, 3).join(', ') : 'Fast Food, Rolls';
-				// Real Image URL on Swiggy CDN (Zero dummy fallback)
-				const imageUrl = imageId ? `https://media-assets.swiggy.com/swiggy/image/upload/fl_lossy,f_auto,q_auto,w_508,h_320,c_fill/${imageId}` : '';
-				if (id && name && !list.some((r) => r.id === id)) {
-					list.push({
-						id: String(id),
-						name: name.replace(/^[\s\W]+/, '').trim(),
-						avgRating,
-						deliveryTime,
-						cuisines,
-						areaName: area,
-						distance,
-						costForTwo,
-						imageUrl,
-						isOpen,
-					});
-				}
-				pos += restMarker.length;
+					const remaining = [];
+					for (const s of restSuggestions) {
+						let restId = '';
+						try {
+							const link = String(s.cta?.link || '');
+							const m = link.match(/metadata=([^&]+)/);
+							if (m) {
+								const meta = JSON.parse(decodeURIComponent(m[1]));
+								restId = String(meta?.data?.primaryRestaurantId || '');
+							}
+						} catch (e) {}
+						if (!restId) continue;
+						const normName = s.text.trim().toLowerCase();
+						if (!list.some((x) => x.id === restId || x.name.trim().toLowerCase() === normName)) {
+							remaining.push({ s, restId });
+						}
+					}
+					if (remaining.length > 0) {
+						const menuChecks = await Promise.all(
+							remaining.slice(0, 5).map(({ restId }) => this.getMenu(restId, lat, lng, '', '').catch(() => null))
+						);
+						remaining.slice(0, 5).forEach(({ s, restId }, idx) => {
+							const m = menuChecks[idx];
+							const outlets = m?.outlets || [];
+							const bestOutlet = outlets.find((o) => o.isOpen) || outlets[0] || null;
+							const finalId = String(bestOutlet?.id || restId);
+							if (list.some((x) => x.id === finalId)) return;
+							const rawStr = Buffer.isBuffer(m?.data) ? m.data.toString('utf8') : (typeof m?.data === 'string' ? m.data : '');
+							const parsedArea = rawStr.match(/"areaName"\s*:\s*"([^"]+)"/)?.[1] || '';
+							const parsedRating = rawStr.match(/"avgRating"\s*:\s*"?([0-9.]+)"?/)?.[1] || '';
+							const parsedSla = rawStr.match(/"slaString"\s*:\s*"([^"]+)"/)?.[1] || '';
+							const parsedDist = rawStr.match(/"lastMileTravelString"\s*:\s*"([^"]+)"/)?.[1] || '';
+							const parsedOpenMatch = rawStr.match(/"isOpen"\s*:\s*(true|false)/)?.[1];
+							const parsedServ = rawStr.match(/"serviceability"\s*:\s*"([^"]+)"/)?.[1] || '';
+							const isNonServiceable = /NON_SERVICEABLE|UNSERVICEABLE/i.test(parsedServ);
+							const parsedCuisinesRaw = rawStr.match(/"cuisines"\s*:\s*\[([^\]]+)\]/)?.[1] || '';
+							const parsedCuisines = parsedCuisinesRaw
+								? parsedCuisinesRaw.split(',').map((c) => c.replace(/["\s]+/g, ' ').trim()).filter(Boolean).slice(0, 3).join(', ')
+								: '';
+							const isOpen = bestOutlet ? Boolean(bestOutlet.isOpen) : (parsedOpenMatch === 'true' && !isNonServiceable);
+							const deliveryTime = isOpen ? (bestOutlet?.deliveryTime || (parsedSla ? parsedSla.toLowerCase() : '25-30 mins')) : '';
+							const imgId = s.cloudinaryId || '';
+							list.push({
+								id: finalId,
+								name: s.text.trim(),
+								avgRating: parsedRating || '4.2',
+								deliveryTime,
+								cuisines: parsedCuisines || s.subCategory || 'Restaurant',
+								areaName: bestOutlet?.areaName || parsedArea || city || 'Nearby',
+								distance: bestOutlet?.distance || parsedDist || '',
+								costForTwo: '₹200 for two',
+								imageUrl: imgId ? `https://media-assets.swiggy.com/swiggy/image/upload/fl_lossy,f_auto,q_auto,w_508,h_320,c_fill/${imgId}` : '',
+								isOpen,
+							});
+						});
+					}
+					list.sort((a, b) => Number(b.isOpen) - Number(a.isOpen));
+				} catch (sugErr) {}
 			}
+			list.sort((a, b) => Number(b.isOpen) - Number(a.isOpen));
 			return {
 				success: true,
 				data: response.data,
@@ -908,7 +1010,7 @@ const SwiggyService = {
 		} catch (error) {
 			const status = error.response?.status;
 			if ((tid || token) && (status === 401 || status === 403)) {
-				return await this._fetchSearchRestaurants(cleanQuery, lat, lng, '', '', city);
+				return await this._fetchSearchRestaurants(cleanQuery, lat, lng, '', '', city, skipSuggestFallback);
 			}
 			return {
 				success: false,
